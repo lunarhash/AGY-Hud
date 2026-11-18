@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.1.1 (2026-11-18)
+
+### Documentation & Localization
+- **7-Language Support (`EN`, `ZH-CN`, `ZH-TW`, `JA`, `KO`, `ES`, `RU`)**: Added full Traditional Chinese (`docs/README.zh-TW.md`, `language: zh-tw`) and Russian (`docs/README.ru.md`, `language: ru`) documentation and runtime HUD label localizations.
+- **Comprehensive v1.1 Feature Docs**: Updated all READMEs and repository description with complete v1.1 documentation (smooth sub-pixel & Braille gauges, in-bar pace markers, live tool targets, `/compact` hints, `<0.3ms` caching, `doctor` diagnostics, and cross-machine `export`/`import`).
+
+---
+
 ## v1.1.0 (2026-11-18)
 
 ### New Features

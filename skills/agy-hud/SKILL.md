@@ -31,7 +31,7 @@ Use `~/.local/bin/agy-hud` (or `agy-hud` if on `PATH`):
     `~/.local/bin/agy-hud set barStyle smooth`
   - Separator style (`bar` | `dot` | `slash` | `chevron`):
     `~/.local/bin/agy-hud set separatorStyle bar`
-  - Language (`en` | `zh` | `ja` | `ko` | `es`):
+  - Language (`en` | `zh` | `zh-tw` | `ja` | `ko` | `es` | `ru`):
     `~/.local/bin/agy-hud set language zh`
   - Quota mode (`remaining` | `used`) & windows (`both` | `5h` | `7d` | `all`):
     `~/.local/bin/agy-hud set quota.mode remaining`

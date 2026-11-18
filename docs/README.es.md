@@ -1,11 +1,20 @@
 # AGY-Hud
 
 <p align="center">
+  <img src="https://img.shields.io/badge/version-v1.1.1-38bdf8?style=flat-square" alt="Version v1.1.1" />
+  <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
+  <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
+</p>
+
+<p align="center">
   <a href="../README.md">English</a> ·
   <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.zh-TW.md">繁體中文</a> ·
   <a href="README.ja.md">日本語</a> ·
   <a href="README.ko.md">한국어</a> ·
-  <strong>Español</strong>
+  <strong>Español</strong> ·
+  <a href="README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -23,31 +32,32 @@
 ### `essential` (HUD adaptable de 2 líneas por defecto)
 ```text
 [Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main*) │ ● working
-Ctx █░░░░░░░ 14% │ 5h ███████░ 96.4% (↻2h15m) │ 7d ███████░ 99.1% (↻6d21h)
+Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full` (Telemetría completa: tokens, duración, caché, herramientas en vivo y subagentes)
+### `full` (Telemetría completa: tokens, turnos, duración, caché, archivos objetivo y subagentes)
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ⏱ 18m │ cache 86% │ ● working
-Context █░░░░░░░░░ 14% (149k/1M) │ 5h █████████░ 96.4% left (↻ 2h 15m) │ 7d █████████░ 99.1% left (↻ 6d 21h)
-▸ Bash │ ✓ Read ×6 · ✓ Write ×4 · ✓ Web ×3 │ 🤖 Image Generator
+[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
 ```
 
 ### `compact` (Diseño compacto en una sola línea)
 ```text
-[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14% │ 5h 96.4% · 7d 99.1%
+[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14.2% │ 5h 96.4% · 7d 99.1%
 ```
 
 ---
 
 ## Características Principales
 
-- **Medidores Dobles de Cuota (`5h` + `7d` Semanal)**: Muestra simultáneamente el límite móvil de 5 horas y el límite semanal de 7 días, junto con cuenta regresiva de reinicio (`↻`) y alerta de ritmo de consumo (`⚡`).
-- **Detección Automática por Modelo**: Muestra `gemini-5h` / `gemini-weekly` al usar modelos Gemini y cambia automáticamente a `3p 5h` / `3p 7d` al usar modelos de terceros como Claude o GPT.
-- **Diseño Adaptable y Multilenguaje (`en`, `zh`, `ja`, `ko`, `es`)**: Se adapta automáticamente a terminales estándar de 80 columnas, monitores anchos (expandiendo a barras de 10 bloques y conteo de tokens `149k/1M`) y paneles divididos.
-- **Telemetría en Tiempo Real (`transcript.jsonl`)**: Escaneo ultrarrápido de herramientas en ejecución (`▸ Bash`), conteo agregado de herramientas completadas (`✓ Write ×20`), subagentes activos (`🤖 Image Generator`), duración de sesión y porcentaje de aciertos de caché.
-- **Configurador Interactivo TUI (`agy-hud config`)**: Menú interactivo con teclas de dirección y **vista previa en color en tiempo real** para personalizar 5 temas y 4 estilos de barra.
-- **Cero Dependencias Externas**: Funciona únicamente con la biblioteca estándar de Python 3.8+ sin necesidad de `npm`, `node` ni `pip install`.
+- **Barras Subpíxel de Alta Precisión (`smooth` y `braille`)**: Barras suaves con resolución de 1/8 de bloque (`█▉▊▋▌▍▎▏`) y Braille (`⣿⣷⣧⣇`), además de `block`, `dot`, `line` y `shaded`.
+- **Medidores Dobles de Cuota (`5h` + `7d` Semanal) y Marca de Ritmo**: Muestra los límites de 5 horas y 7 días con cuenta regresiva (`↻`), alerta de consumo rápido (`⚡`) y marca visual de ritmo objetivo dentro de la barra (`│`).
+- **Detección Automática por Modelo**: Muestra `gemini-5h` / `gemini-weekly` para Gemini y cambia automáticamente a `3p 5h` / `3p 7d` al usar Claude o GPT.
+- **Archivos Objetivo en Vivo y Caché Ultrarrápido (`0.10ms`)**: Muestra el archivo o comando activo (`▸ Edit renderer.py`), conteo de herramientas (`✓ Write ×20`), subagentes (`🤖 Image Generator`), turnos (`💬 8`) y tasa de caché.
+- **Aviso Inteligente de Compactación (`/compact`)**: Muestra automáticamente `(/compact)` cuando el contexto supera el `85%`.
+- **8 Temas, 4 Separadores y 7 Idiomas**: Incluye `default`, `catppuccin`, `tokyo-night`, `dracula`, `rose-pine`, `nord`, `gruvbox` y `solarized`, con soporte nativo para `en`, `zh`, `zh-tw`, `ja`, `ko`, `es` y `ru`.
+- **Configurador TUI, Diagnóstico y Sincronización**: Incluye `agy-hud config` con vista previa en vivo, `agy-hud doctor` y `export` / `import` entre equipos.
 
 ---
 
@@ -55,17 +65,8 @@ Context █░░░░░░░░░ 14% (149k/1M) │ 5h ██████�
 
 ### macOS y Linux
 
-**Instalación en una sola línea (recomendado):**
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lunarhash/AGY-Hud/main/install.sh | bash
-```
-
-O clonando manualmente el repositorio:
-
-```bash
-git clone https://github.com/lunarhash/AGY-Hud.git ~/.gemini/antigravity-cli/agy-hud-src
-~/.gemini/antigravity-cli/agy-hud-src/install.sh
 ```
 
 ### Windows (PowerShell)
@@ -74,56 +75,38 @@ git clone https://github.com/lunarhash/AGY-Hud.git ~/.gemini/antigravity-cli/agy
 irm https://raw.githubusercontent.com/lunarhash/AGY-Hud/main/install.ps1 | iex
 ```
 
-> Si ya tienes una ventana de `agy` abierta durante la instalación, ejecuta `/statusline enable` dentro de `agy` (o reinicia `agy`) para activarlo al instante.
-
 ---
 
 ## Uso y Configuración
 
-### 1. Configurador Interactivo TUI (con vista previa en vivo)
 ```bash
+# Abrir configurador interactivo TUI con vista previa en vivo
 agy-hud config
-```
-Usa `↑/↓` para navegar, `←/→/Espacio/Enter` para cambiar valores, `s/q` para guardar y salir, y `r` para restaurar los valores por defecto.
 
-### 2. Comandos Rápidos de CLI
-```bash
-# Ver vista previa de los 4 presets
+# Previsualizar presets, 8 temas y 6 estilos de barra
 agy-hud preview --all
-
-# Cambiar preset: essential (por defecto) | full | compact | minimal
-agy-hud preset full
-
-# Cambiar tema de color (8 incluidos): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
-agy-hud set theme dracula
 agy-hud themes
-
-# Cambiar estilo de barra (6 incluidos): smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
-agy-hud set barStyle smooth
 agy-hud bars
 
-# Diagnóstico de entorno y benchmark de velocidad
-agy-hud doctor
+# Cambiar preset: essential | full | compact | minimal
+agy-hud preset full
 
-# Cambiar etiquetas del HUD a español: en | zh | ja | ko | es
+# Cambiar tema, barra e idioma
+agy-hud set theme dracula
+agy-hud set barStyle smooth
 agy-hud set language es
 
-# Actualizar AGY-Hud en cualquier equipo
+# Diagnóstico, exportar/importar configuración y actualizar
+agy-hud doctor
+agy-hud export my-hud.json
+agy-hud import my-hud.json
 agy-hud update
 ```
 
-### 3. Configurar directamente desde el chat de `agy`
-Al instalar AGY-Hud se registra automáticamente la skill global `/agy-hud`. Puedes pedirle directamente al agente:
-- *"Usa `/agy-hud` para cambiar al tema catppuccin y poner las etiquetas en español"*
-
----
-
-## Desinstalación
+## Desinstalación y Licencia
 
 ```bash
 agy-hud uninstall
 ```
 
-## Licencia
-
-MIT
+Licencia MIT

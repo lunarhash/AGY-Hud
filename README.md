@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.1.0-38bdf8?style=flat-square" alt="Version v1.1.0" />
+  <img src="https://img.shields.io/badge/version-v1.1.1-38bdf8?style=flat-square" alt="Version v1.1.1" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -10,9 +10,11 @@
 <p align="center">
   <strong>English</strong> ·
   <a href="docs/README.zh-CN.md">简体中文</a> ·
+  <a href="docs/README.zh-TW.md">繁體中文</a> ·
   <a href="docs/README.ja.md">日本語</a> ·
   <a href="docs/README.ko.md">한국어</a> ·
-  <a href="docs/README.es.md">Español</a>
+  <a href="docs/README.es.md">Español</a> ·
+  <a href="docs/README.ru.md">Русский</a>
 </p>
 
 <p align="center">
@@ -30,32 +32,32 @@
 ### `essential` (Default adaptive 2-line HUD)
 ```text
 [Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main*) │ ● working
-Ctx █░░░░░░░ 14% │ 5h ███████░ 96.4% (↻2h15m) │ 7d ███████░ 99.1% (↻6d21h)
+Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full` (Full telemetry: token breakdown, duration, cache hit%, live tools & subagents)
+### `full` (Full telemetry: token breakdown, turns, duration, cache hit%, live tool targets & subagents)
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ⏱ 18m │ cache 86% │ ● working
-Context █░░░░░░░░░ 14% (149k/1M) │ 5h █████████░ 96.4% left (↻ 2h 15m) │ 7d █████████░ 99.1% left (↻ 6d 21h)
-▸ Bash │ ✓ Read ×6 · ✓ Write ×4 · ✓ Web ×3 │ 🤖 Image Generator
+[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
 ```
 
 ### `compact` (Single-line powerline style)
 ```text
-[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14% │ 5h 96.4% · 7d 99.1%
+[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14.2% │ 5h 96.4% · 7d 99.1%
 ```
 
 ---
 
 ## Features
 
-- **Dual Quota Gauges (`5h` + `7d` Weekly)**: Displays both short-term 5-hour rolling limits and 7-day weekly ceilings side by side, complete with live reset countdowns (`↻`) and burn-rate pace warnings (`⚡`).
-- **Model-Aware Quota Pools**: Automatically tracks `gemini-5h` / `gemini-weekly` when running Gemini models and switches to `3p 5h` / `3p 7d` when using Claude or GPT third-party models (or set `quota.windows = all` to show everything).
-- **Responsive Width & Multi-Language Labels (`en`, `zh`, `ja`, `ko`, `es`)**: Adapts seamlessly across 80-column standard terminals, wide monitors (auto-expanding to 10-segment bars + `149k/1M` token counts), and narrow split panes with exact CJK double-width cell alignment.
-- **Real-Time Transcript Telemetry**: Millisecond tail-scanning of `transcript.jsonl` to display currently executing tools (`▸ Bash`), aggregated completed tool counts (`✓ Write ×20`), active subagents (`🤖 Image Generator`), session duration, and cache hit ratio.
-- **Interactive TUI Configurator (`agy-hud config`)**: Arrow-key terminal UI with **live color HUD preview** at the top of the screen while toggling 18 settings across 5 color themes and 4 progress bar styles.
-- **Native Antigravity Plugin & `/agy-hud` Skill**: Validated with `agy plugin validate --strict`. Ask `agy` in natural language to change themes, presets, or languages anytime.
-- **Zero External Dependencies**: Pure Python 3.8+ standard library (`~25ms` render time) — no `npm`, `node`, or `pip` required.
+- **High-Precision Sub-Pixel Gauges (`smooth` & `braille`)**: 80-step Unicode eighth-block (`█▉▊▋▌▍▎▏`) and Braille (`⣿⣷⣧⣇⡇⡆⡄⡀⣀`) progress bars alongside `block`, `dot`, `line`, and `shaded` styles.
+- **Dual Quota Gauges (`5h` + `7d` Weekly) & Pace Target Ticks**: Displays short-term 5-hour rolling limits and 7-day weekly ceilings side by side with live reset countdowns (`↻`), burn-rate warnings (`⚡`), and visual in-bar pace target markers (`│`).
+- **Model-Aware Quota Pools**: Automatically tracks `gemini-5h` / `gemini-weekly` on Gemini models and switches to `3p 5h` / `3p 7d` when using Claude or GPT third-party models (or `quota.windows = all` for everything).
+- **Rich Live Tool Targets & Transcript Telemetry**: Incremental `(size, mtime_ns)` cached parsing of `transcript.jsonl` (`~0.10ms` warm render!) showing active tool filenames/commands (`▸ Edit renderer.py`), frequency-sorted tool counts (`✓ Write ×20`), subagents (`🤖 Image Generator`), turn count (`💬 8`), duration, and cache hit%.
+- **Smart Context Compaction Hint (`/compact`)**: Automatically highlights `(/compact)` next to the context gauge when context usage reaches `≥85%`.
+- **8 Themes, 4 Separators & 7 Languages**: Built-in `default`, `catppuccin`, `tokyo-night`, `dracula`, `rose-pine`, `nord`, `gruvbox`, and `solarized` themes; `│`, `·`, `╱`, `❯` separators; and native labels in `en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, and `ru`.
+- **Interactive TUI Configurator, Diagnostics & Sync**: Run `agy-hud config` for a live-preview terminal menu, `agy-hud doctor` for health & speed benchmarks, and `agy-hud export` / `import` to sync configs across machines.
 
 ---
 
@@ -82,7 +84,7 @@ git clone https://github.com/lunarhash/AGY-Hud.git ~/.gemini/antigravity-cli/agy
 irm https://raw.githubusercontent.com/lunarhash/AGY-Hud/main/install.ps1 | iex
 ```
 
-> If `agy` is already running during installation, run `/statusline enable` inside `agy` (or restart `agy`) to activate immediately.
+> If `agy` is already open during installation, run `/statusline enable` inside `agy` (or restart `agy`) to activate immediately.
 
 ---
 
@@ -96,40 +98,35 @@ Use `↑/↓` to select, `←/→/Space/Enter` to cycle values, `s/q` to save & 
 
 ### 2. CLI Shortcuts
 ```bash
-# Preview all 4 presets in your terminal
+# Preview all 4 presets, 8 themes, or 6 bar styles
 agy-hud preview --all
+agy-hud themes
+agy-hud bars
 
 # Switch preset: essential (default) | full | compact | minimal
 agy-hud preset full
 
-# Switch color theme (8 built-in): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+# Switch color theme: default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
 agy-hud set theme dracula
-agy-hud themes
 
-# Switch progress bar style (6 built-in): smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
+# Switch progress bar style: smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
 agy-hud set barStyle smooth
-agy-hud bars
 
-# Run health diagnostics & render speed benchmark
-agy-hud doctor
-
-# Export / Import personal config across computers
-agy-hud export my-hud.json
-agy-hud import my-hud.json
-
-# Switch HUD label language: en | zh | ja | ko | es
+# Switch HUD label language: en | zh | zh-tw | ja | ko | es | ru
 agy-hud set language en
 
-# Switch quota display mode: remaining (battery style) | used (consumption style)
-agy-hud set quota.mode remaining
+# Run diagnostics & render latency benchmark
+agy-hud doctor
 
-# Pull latest updates on any machine
+# Export / Import personal config across computers & pull updates
+agy-hud export my-hud.json
+agy-hud import my-hud.json
 agy-hud update
 ```
 
 ### 3. Configure Directly Inside `agy`
 Because AGY-Hud installs the global `/agy-hud` skill, you can tell `agy` directly:
-- *"Use `/agy-hud` to switch to the catppuccin theme with dot progress bars"*
+- *"Use `/agy-hud` to switch to the dracula theme with smooth progress bars"*
 - *"Switch AGY-Hud to the `full` preset"*
 
 ---
@@ -144,14 +141,16 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
   "language": "en",
   "lineLayout": "auto",
   "theme": "default",
-  "barStyle": "block",
+  "barStyle": "smooth",
   "barWidth": "auto",
+  "separatorStyle": "bar",
   "pathLevels": 2,
   "quota": {
     "mode": "remaining",
     "windows": "both",
     "showReset": true,
-    "showPaceWarning": true
+    "showPaceWarning": true,
+    "showPaceMarker": true
   },
   "gitStatus": {
     "enabled": true,
@@ -167,11 +166,14 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
     "showPath": true,
     "showContextBar": true,
     "contextValue": "auto",
+    "showCompactHint": true,
     "showQuota": true,
     "quotaBarEnabled": true,
     "showTools": "working",
+    "showToolTargets": true,
     "showAgents": true,
     "showTasks": true,
+    "showTurns": false,
     "showDuration": false,
     "showCache": false,
     "showCost": false,

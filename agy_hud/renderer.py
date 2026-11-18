@@ -69,6 +69,22 @@ I18N = {
         "cache": "缓存",
         "turns": "轮",
     },
+    "zh-tw": {
+        "ctx_long": "上下文",
+        "ctx_short": "上下文",
+        "5h": "5h額度",
+        "24h": "日額度",
+        "7d": "週額度",
+        "30d": "月額度",
+        "wtu_7d": "WTU週額度",
+        "quota": "額度",
+        "left": "剩餘",
+        "used": "已用",
+        "task": "任務",
+        "tasks": "任務",
+        "cache": "快取",
+        "turns": "輪",
+    },
     "ja": {
         "ctx_long": "コンテキスト",
         "ctx_short": "Ctx",
@@ -117,6 +133,33 @@ I18N = {
         "cache": "caché",
         "turns": "turnos",
     },
+    "ru": {
+        "ctx_long": "Контекст",
+        "ctx_short": "Ctx",
+        "5h": "5ч",
+        "24h": "24ч",
+        "7d": "7дн",
+        "30d": "30дн",
+        "wtu_7d": "WTU(7дн)",
+        "quota": "Лимит",
+        "left": "ост.",
+        "used": "исп.",
+        "task": "задача",
+        "tasks": "задач",
+        "cache": "кэш",
+        "turns": "ходов",
+    },
+}
+
+LANG_ALIASES = {
+    "zh-cn": "zh",
+    "zh_cn": "zh",
+    "chs": "zh",
+    "zh-tw": "zh-tw",
+    "zh_tw": "zh-tw",
+    "zh-hk": "zh-tw",
+    "cht": "zh-tw",
+    "tc": "zh-tw",
 }
 
 
@@ -428,7 +471,8 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     sep = f" {dim}{sep_char}{rst} "
     dot_sep = f" {dim}·{rst} "
 
-    lang = str(cfg.get("language") or "en").lower()
+    raw_lang = str(cfg.get("language") or "en").lower()
+    lang = LANG_ALIASES.get(raw_lang, raw_lang)
     tr = I18N.get(lang, I18N["en"])
     disp = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
     git_cfg = cfg.get("gitStatus") if isinstance(cfg.get("gitStatus"), dict) else {}

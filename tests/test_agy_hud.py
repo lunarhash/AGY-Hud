@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.1.0")
+        self.assertEqual(__version__, "1.1.1")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -79,7 +79,7 @@ class TestAGYHud(unittest.TestCase):
             out = render_hud(self.sample_state, cfg)
             self.assertTrue(len(out) > 10)
 
-        for lang in ("en", "zh", "ja", "ko", "es"):
+        for lang in ("en", "zh", "zh-tw", "ja", "ko", "es", "ru"):
             cfg = copy.deepcopy(DEFAULT_CONFIG)
             cfg["language"] = lang
             out = render_hud(self.sample_state, cfg)

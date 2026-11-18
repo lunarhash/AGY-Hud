@@ -1,15 +1,24 @@
 # AGY-Hud
 
 <p align="center">
-  <a href="../README.md">English</a> ·
-  <strong>简体中文</strong> ·
-  <a href="README.ja.md">日本語</a> ·
-  <a href="README.ko.md">한국어</a> ·
-  <a href="README.es.md">Español</a>
+  <img src="https://img.shields.io/badge/version-v1.1.1-38bdf8?style=flat-square" alt="Version v1.1.1" />
+  <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
+  <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
 </p>
 
 <p align="center">
-  参考 <a href="https://github.com/jarrodwatts/claude-hud"><code>claude-hud</code></a> 设计的 <strong>Google Antigravity CLI (<code>agy</code>)</strong> 实时多行状态栏仪表盘插件 —— 零第三方依赖（纯 Python 标准库），支持 <code>5h</code> + <code>7d</code>（周额度）双进度条、模型池自动跟随、实时工具/子智能体追踪与交互式 TUI 设置面板。
+  <a href="../README.md">English</a> ·
+  <strong>简体中文</strong> ·
+  <a href="README.zh-TW.md">繁體中文</a> ·
+  <a href="README.ja.md">日本語</a> ·
+  <a href="README.ko.md">한국어</a> ·
+  <a href="README.es.md">Español</a> ·
+  <a href="README.ru.md">Русский</a>
+</p>
+
+<p align="center">
+  参考 <a href="https://github.com/jarrodwatts/claude-hud"><code>claude-hud</code></a> 设计的 <strong>Google Antigravity CLI (<code>agy</code>)</strong> 实时多行状态栏仪表盘插件 —— 零第三方依赖（纯 Python 标准库），支持高精度平滑进度条、<code>5h</code> + <code>7d</code>（周额度）双进度条、实时操作目标文件追踪、8 套主题与交互式 TUI 设置面板。
 </p>
 
 <p align="center">
@@ -23,32 +32,32 @@
 ### `essential`（默认双行自适应预设）
 ```text
 [Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main*) │ ● working
-Ctx █░░░░░░░ 14% │ 5h ███████░ 96.4% (↻2h15m) │ 7d ███████░ 99.1% (↻6d21h)
+Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full`（全量遥测预设：含 Token 明细、耗时、缓存命中率、工具流与子智能体）
+### `full`（全量遥测预设：含 Token 明细、对话轮数、耗时、缓存命中率、操作目标与子智能体）
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ⏱ 18m │ cache 86% │ ● working
-Context █░░░░░░░░░ 14% (149k/1M) │ 5h █████████░ 96.4% left (↻ 2h 15m) │ 7d █████████░ 99.1% left (↻ 6d 21h)
-▸ Bash │ ✓ Read ×6 · ✓ Write ×4 · ✓ Web ×3 │ 🤖 Image Generator
+[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
 ```
 
 ### `compact`（单行紧凑预设）
 ```text
-[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14% │ 5h 96.4% · 7d 99.1%
+[Carbon · high] │ auto │ ~/AGY-Hud git:(main*) │ Ctx 14.2% │ 5h 96.4% · 7d 99.1%
 ```
 
 ---
 
 ## 核心特性
 
-- **双周期额度同屏常驻 (`5h` + `7d` 周额度)**：实时解析 `agy` 状态流中的短期滚动窗口（`5h`）与周度上限（`7d` / `weekly`），附带自动重置倒计时（`↻`）与超速消耗预警图标（`⚡`）。
-- **智能模型池切换**：使用 Gemini 模型时自动展示 `gemini-5h` / `gemini-weekly`；切换到 Claude / GPT 等第三方模型时自动切换为 `3p 5h` / `3p 7d` 额度池（也可设为 `all` 全部同屏展示）。
-- **自适应终端宽度与多语言标签（`en` / `zh` / `ja` / `ko` / `es`）**：80 列标准终端、宽屏终端（自动展开 10 格进度条与 `149k/1M` Token 明细）、窄分屏终端均不会断行错位；精确计算中日韩双宽字符对齐。
-- **实时会话遥测 (`transcript.jsonl`)**：毫秒级尾部扫描，实时展示正在执行的工具（`▸ Bash`）、已完成工具聚合计数（`✓ Write ×20`）、子智能体（`🤖 Image Generator`）、会话时长与缓存命中率。
-- **交互式 TUI 配置面板 (`agy-hud config`)**：方向键上下选择、左右实时切换预设/主题/进度条样式/语言，顶部实时渲染彩色预览！
-- **原生 Antigravity Skill 集成**：内置 `/agy-hud` 技能，在 `agy` 对话框里直接用自然语言即可让 AI 帮你修改状态栏配置。
-- **零外部依赖**：仅依赖系统自带 `python3`（3.8+），无需 `npm` 或 `pip install`，新电脑 5 秒装好。
+- **高精度亚像素进度条 (`smooth` & `braille`)**：默认支持 80 级精细刻度的 1/8 步进平滑块（`█▉▊▋▌▍▎▏`）与盲文点阵（`⣿⣷⣧⣇`），同时提供 `block`、`dot`、`line`、`shaded` 共 6 种样式。
+- **双周期额度同屏常驻 (`5h` + `7d` 周额度) & 配速刻度**：实时显示短期滚动窗口（`5h`）与周度上限（`7d` / `weekly`），支持重置倒计时（`↻`）、超速消耗预警（`⚡`）与进度条内嵌目标刻度线（`│`）。
+- **智能模型池切换**：使用 Gemini 模型时展示 `gemini-5h` / `gemini-weekly`；切换到 Claude / GPT 等第三方模型时自动切换为 `3p 5h` / `3p 7d` 额度池。
+- **实时目标文件追踪与增量缓存（热渲染 `0.10ms`）**：对 `transcript.jsonl` 与 Git 状态提供智能增量缓存，实时展示正在修改的目标文件或命令（`▸ Edit renderer.py`）、按频次排序的工具统计（`✓ Write ×20`）、子智能体（`🤖 Image Generator`）、对话轮数（`💬 8`）与缓存命中率。
+- **上下文满载提醒 (`/compact`)**：当上下文使用率达到 `≥85%` 时自动显示 `(/compact)` 压缩建议提示。
+- **8 套主题、4 种分隔符与 7 国语言标签**：内置 `default`、`catppuccin`、`tokyo-night`、`dracula`、`rose-pine`、`nord`、`gruvbox`、`solarized` 主题，原生支持 `en` / `zh` / `zh-tw` / `ja` / `ko` / `es` / `ru` 七种语言标签对齐。
+- **交互式 TUI 面板、诊断自检与跨机同步**：内置 `agy-hud config` 实时彩色预览面板、`agy-hud doctor` 性能自检，以及 `agy-hud export` / `import` 多设备配置同步。
 
 ---
 
@@ -89,40 +98,35 @@ agy-hud config
 
 ### 2. 常用命令行快捷切换
 ```bash
-# 预览全部 4 种预设模板效果
+# 预览全部 4 种预设、8 套主题或 6 种进度条样式
 agy-hud preview --all
+agy-hud themes
+agy-hud bars
 
 # 一键切换预设: essential (默认) | full | compact | minimal
 agy-hud preset full
 
-# 切换配色主题 (内置8套): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+# 切换配色主题: default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
 agy-hud set theme dracula
-agy-hud themes
 
-# 切换进度条样式 (内置6种): smooth (高精度█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (盲文点阵⣿⣄⣀)
+# 切换进度条样式: smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
 agy-hud set barStyle smooth
-agy-hud bars
+
+# 切换界面语言标签: en | zh | zh-tw | ja | ko | es | ru
+agy-hud set language zh
 
 # 环境自检与渲染耗时基准测试
 agy-hud doctor
 
-# 导出 / 导入个性化配置（跨设备快速同步外观）
+# 导出 / 导入配置与一键更新
 agy-hud export my-hud.json
 agy-hud import my-hud.json
-
-# 切换界面语言标签: en | zh | ja | ko | es
-agy-hud set language zh
-
-# 切换额度显示逻辑: remaining (剩余电量模式) | used (已消耗百分比模式)
-agy-hud set quota.mode remaining
-
-# 在其他电脑上一键拉取最新更新
 agy-hud update
 ```
 
 ### 3. 在 `agy` 内直接对话配置
 安装后会自动注册全局 `agy-hud` Skill，你可以直接在 `agy` 中说：
-- *“用 `/agy-hud` 把状态栏切成 catppuccin 主题、圆点进度条”*
+- *“用 `/agy-hud` 把状态栏切成 dracula 主题、平滑进度条”*
 - *“把 AGY-Hud 切换成 full 模式并改成中文显示”*
 
 ---
