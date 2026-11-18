@@ -221,7 +221,7 @@ def cmd_update() -> int:
 
 MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Preset 预设模板", "preset", list(PRESETS.keys())),
-    ("Language 界面语言", "language", ["en", "zh"]),
+    ("Language 界面语言", "language", ["en", "zh", "ja", "ko", "es"]),
     ("Theme 配色主题", "theme", list(THEMES.keys())),
     ("Bar Style 进度条样式", "barStyle", list(BAR_CHARS.keys())),
     ("Layout 布局模式", "lineLayout", ["auto", "expanded", "compact"]),
