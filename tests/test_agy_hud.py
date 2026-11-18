@@ -1,0 +1,134 @@
+"""Unit tests for AGY-Hud core renderer, transcript parser, and config system."""
+
+from __future__ import annotations
+import copy
+import json
+import os
+import tempfile
+import unittest
+
+from agy_hud import __version__
+from agy_hud.config import BAR_STYLES, DEFAULT_CONFIG, PRESETS, THEMES, apply_preset, set_by_dotted_key
+from agy_hud.renderer import ANSI_RE, display_width, render_hud
+from agy_hud.transcript import parse_transcript
+
+
+def strip_ansi(s: str) -> str:
+    return ANSI_RE.sub("", s)
+
+
+class TestAGYHud(unittest.TestCase):
+    def setUp(self) -> None:
+        self.sample_state = {
+            "cwd": "/Users/demo/Projects/app",
+            "model": {"display_name": "Gemini 4 Carbon (High)", "effort": "high"},
+            "context_window": {"context_window_size": 1048576, "used_percentage": 14.2},
+            "quota": {
+                "gemini-5h": {"remaining_fraction": 0.942, "reset_in_seconds": 8154},
+                "gemini-weekly": {"remaining_fraction": 0.885, "reset_in_seconds": 512400},
+                "3p-5h": {"remaining_fraction": 0.75, "reset_in_seconds": 9000},
+                "3p-weekly": {"remaining_fraction": 0.91, "reset_in_seconds": 400000},
+            },
+            "agent_state": "working",
+            "cycle_mode": "auto",
+            "plan_tier": "Google AI Ultra",
+            "task_count": 2,
+            "terminal_width": 96,
+        }
+
+    def test_version(self) -> None:
+        self.assertEqual(__version__, "1.1.0")
+
+    def test_gemini_vs_3p_quota_routing(self) -> None:
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
+        out_gem = strip_ansi(render_hud(self.sample_state, cfg))
+        self.assertIn("94.2%", out_gem)
+        self.assertIn("88.5%", out_gem)
+        self.assertNotIn("3p 5h", out_gem)
+
+        claude_state = copy.deepcopy(self.sample_state)
+        claude_state["model"] = {"display_name": "Claude Sonnet 4.6", "effort": "high"}
+        out_3p = strip_ansi(render_hud(claude_state, cfg))
+        self.assertIn("3p 5h", out_3p)
+        self.assertIn("75%", out_3p)
+        self.assertIn("3p 7d", out_3p)
+
+    def test_omitempty_exhausted_zero_quota(self) -> None:
+        state = copy.deepcopy(self.sample_state)
+        state["quota"] = {"gemini-5h": {"reset_in_seconds": 3600}}
+        out = strip_ansi(render_hud(state, DEFAULT_CONFIG))
+        self.assertIn("0.0%", out)
+
+    def test_compact_hint_above_85_percent(self) -> None:
+        state = copy.deepcopy(self.sample_state)
+        state["context_window"]["used_percentage"] = 88.0
+        out = strip_ansi(render_hud(state, DEFAULT_CONFIG))
+        self.assertIn("(/compact)", out)
+
+    def test_all_presets_themes_bars_languages(self) -> None:
+        for preset in PRESETS:
+            cfg = apply_preset(DEFAULT_CONFIG, preset)
+            for theme in THEMES:
+                cfg["theme"] = theme
+                out = render_hud(self.sample_state, cfg)
+                self.assertTrue(out.endswith("\n"))
+
+        for style in BAR_STYLES:
+            cfg = copy.deepcopy(DEFAULT_CONFIG)
+            cfg["barStyle"] = style
+            out = render_hud(self.sample_state, cfg)
+            self.assertTrue(len(out) > 10)
+
+        for lang in ("en", "zh", "ja", "ko", "es"):
+            cfg = copy.deepcopy(DEFAULT_CONFIG)
+            cfg["language"] = lang
+            out = render_hud(self.sample_state, cfg)
+            for line in out.splitlines():
+                self.assertGreater(display_width(line), 0)
+
+    def test_transcript_parsing_and_targets(self) -> None:
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tf:
+            tpath = tf.name
+            tf.write(json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-11-18T08:00:00Z"}) + "\n")
+            tf.write(
+                json.dumps(
+                    {
+                        "step_index": 1,
+                        "type": "PLANNER_RESPONSE",
+                        "input_tokens": 2000,
+                        "cache_read_tokens": 8000,
+                        "tool_calls": [
+                            {"name": "read_file", "args": {"Path": '"/tmp/foo.py"'}},
+                            {"name": "edit_file", "args": {"Path": '"/tmp/renderer.py"'}},
+                        ],
+                    }
+                )
+                + "\n"
+            )
+            # Only 1 GENERIC result -> 2nd tool (edit_file renderer.py) is still running!
+            tf.write(json.dumps({"step_index": 2, "type": "GENERIC"}) + "\n")
+
+        try:
+            tx = parse_transcript(tpath)
+            self.assertEqual(tx["turn_count"], 1)
+            self.assertAlmostEqual(tx["cache_hit_pct"], 80.0)
+            self.assertEqual(tx["tool_counts"], [("read_file", 1)])
+            self.assertEqual(tx["running_tools"], [("edit_file", "renderer.py")])
+
+            state = copy.deepcopy(self.sample_state)
+            state["transcript_path"] = tpath
+            cfg = apply_preset(DEFAULT_CONFIG, "full")
+            rendered = strip_ansi(render_hud(state, cfg))
+            self.assertIn("▸ Edit renderer.py", rendered)
+            self.assertIn("✓ Read", rendered)
+        finally:
+            os.unlink(tpath)
+
+    def test_dotted_key_setter(self) -> None:
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
+        cfg = set_by_dotted_key(cfg, "quota.mode", "used")
+        self.assertEqual(cfg["quota"]["mode"], "used")
+
+
+if __name__ == "__main__":
+    unittest.main()

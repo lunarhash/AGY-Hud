@@ -1,6 +1,13 @@
 # AGY-Hud
 
 <p align="center">
+  <img src="https://img.shields.io/badge/version-v1.1.0-38bdf8?style=flat-square" alt="Version v1.1.0" />
+  <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
+  <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
+  <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
+</p>
+
+<p align="center">
   <strong>English</strong> ·
   <a href="docs/README.zh-CN.md">简体中文</a> ·
   <a href="docs/README.ja.md">日本語</a> ·
@@ -95,11 +102,20 @@ agy-hud preview --all
 # Switch preset: essential (default) | full | compact | minimal
 agy-hud preset full
 
-# Switch color theme: default | catppuccin | tokyo-night | nord | gruvbox
-agy-hud set theme catppuccin
+# Switch color theme (8 built-in): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+agy-hud set theme dracula
+agy-hud themes
 
-# Switch progress bar style: block (█░) | dot (●○) | line (━─) | shaded (▓░)
-agy-hud set barStyle dot
+# Switch progress bar style (6 built-in): smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
+agy-hud set barStyle smooth
+agy-hud bars
+
+# Run health diagnostics & render speed benchmark
+agy-hud doctor
+
+# Export / Import personal config across computers
+agy-hud export my-hud.json
+agy-hud import my-hud.json
 
 # Switch HUD label language: en | zh | ja | ko | es
 agy-hud set language en

@@ -94,11 +94,16 @@ agy-hud preview --all
 # Cambiar preset: essential (por defecto) | full | compact | minimal
 agy-hud preset full
 
-# Cambiar tema de color: default | catppuccin | tokyo-night | nord | gruvbox
-agy-hud set theme catppuccin
+# Cambiar tema de color (8 incluidos): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+agy-hud set theme dracula
+agy-hud themes
 
-# Cambiar estilo de barra: block (█░) | dot (●○) | line (━─) | shaded (▓░)
-agy-hud set barStyle dot
+# Cambiar estilo de barra (6 incluidos): smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
+agy-hud set barStyle smooth
+agy-hud bars
+
+# Diagnóstico de entorno y benchmark de velocidad
+agy-hud doctor
 
 # Cambiar etiquetas del HUD a español: en | zh | ja | ko | es
 agy-hud set language es

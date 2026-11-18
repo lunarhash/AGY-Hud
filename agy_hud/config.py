@@ -10,6 +10,7 @@ CONFIG_DIR = os.environ.get(
     "AGY_HUD_CONFIG_DIR",
     os.path.expanduser("~/.gemini/antigravity-cli/agy-hud"),
 )
+CACHE_DIR = os.path.join(CONFIG_DIR, ".cache")
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 AGY_SETTINGS_PATH = os.environ.get(
     "AGY_SETTINGS_PATH",
@@ -18,17 +19,19 @@ AGY_SETTINGS_PATH = os.environ.get(
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "preset": "essential",
-    "language": "en",          # "en" | "zh"
+    "language": "en",          # "en" | "zh" | "ja" | "ko" | "es"
     "lineLayout": "auto",      # "auto" | "expanded" | "compact"
-    "theme": "default",        # "default" | "catppuccin" | "tokyo-night" | "nord" | "gruvbox"
-    "barStyle": "block",       # "block" (█░) | "dot" (●○) | "line" (━─) | "shaded" (▓░)
+    "theme": "default",        # "default" | "catppuccin" | "tokyo-night" | "dracula" | "rose-pine" | "nord" | "gruvbox" | "solarized"
+    "barStyle": "smooth",      # "smooth" | "block" | "dot" | "line" | "shaded" | "braille"
     "barWidth": "auto",        # "auto" | int (5..20)
+    "separatorStyle": "bar",   # "bar" (│) | "dot" (·) | "slash" (╱) | "chevron" (❯)
     "pathLevels": 2,           # 1..4
     "quota": {
         "mode": "remaining",   # "remaining" (battery style) | "used" (consumption style)
         "windows": "both",     # "both" (5h + 7d) | "5h" | "7d" | "all" (include 3p too)
         "showReset": True,
         "showPaceWarning": True,
+        "showPaceMarker": True,
     },
     "gitStatus": {
         "enabled": True,
@@ -44,11 +47,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "showPath": True,
         "showContextBar": True,
         "contextValue": "auto",    # "auto" | "percent" | "tokens" | "both" | "remaining"
+        "showCompactHint": True,   # Show 💡/compact hint when context >= 85%
         "showQuota": True,
         "quotaBarEnabled": True,
         "showTools": "working",    # "working" | True | False
+        "showToolTargets": True,   # Show active target filename / command summary
         "showAgents": True,
         "showTasks": True,
+        "showTurns": False,
         "showDuration": False,
         "showCache": False,
         "showCost": False,
@@ -74,11 +80,14 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showPath": True,
             "showContextBar": True,
             "contextValue": "auto",
+            "showCompactHint": True,
             "showQuota": True,
             "quotaBarEnabled": True,
             "showTools": "working",
+            "showToolTargets": True,
             "showAgents": True,
             "showTasks": True,
+            "showTurns": False,
             "showDuration": False,
             "showCache": False,
             "showCost": False,
@@ -102,11 +111,14 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showPath": True,
             "showContextBar": True,
             "contextValue": "both",
+            "showCompactHint": True,
             "showQuota": True,
             "quotaBarEnabled": True,
             "showTools": True,
+            "showToolTargets": True,
             "showAgents": True,
             "showTasks": True,
+            "showTurns": True,
             "showDuration": True,
             "showCache": True,
             "showCost": True,
@@ -130,11 +142,14 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showPath": True,
             "showContextBar": False,
             "contextValue": "percent",
+            "showCompactHint": True,
             "showQuota": True,
             "quotaBarEnabled": False,
             "showTools": False,
+            "showToolTargets": False,
             "showAgents": False,
             "showTasks": True,
+            "showTurns": False,
             "showDuration": False,
             "showCache": False,
             "showCost": False,
@@ -158,11 +173,14 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showPath": False,
             "showContextBar": True,
             "contextValue": "percent",
+            "showCompactHint": False,
             "showQuota": True,
             "quotaBarEnabled": True,
             "showTools": False,
+            "showToolTargets": False,
             "showAgents": False,
             "showTasks": False,
+            "showTurns": False,
             "showDuration": False,
             "showCache": False,
             "showCost": False,
@@ -189,56 +207,103 @@ THEMES: Dict[str, Dict[str, str]] = {
         "bold": "\033[1m",
         "dim": "\033[38;5;243m",
         "label": "\033[38;5;253m",
-        "accent": "\033[38;5;117m",     # Sky / Sapphire
-        "secondary": "\033[38;5;183m",  # Mauve
-        "path": "\033[38;5;111m",       # Blue
-        "ok": "\033[38;5;150m",         # Green
-        "warn": "\033[38;5;223m",       # Yellow / Peach
-        "crit": "\033[38;5;211m",       # Red / Maroon
+        "accent": "\033[38;5;117m",
+        "secondary": "\033[38;5;183m",
+        "path": "\033[38;5;111m",
+        "ok": "\033[38;5;150m",
+        "warn": "\033[38;5;223m",
+        "crit": "\033[38;5;211m",
     },
     "tokyo-night": {
         "reset": "\033[0m",
         "bold": "\033[1m",
         "dim": "\033[38;5;60m",
         "label": "\033[38;5;189m",
-        "accent": "\033[38;5;117m",     # Cyan
-        "secondary": "\033[38;5;141m",  # Purple
-        "path": "\033[38;5;111m",       # Blue
-        "ok": "\033[38;5;114m",         # Green
-        "warn": "\033[38;5;215m",       # Orange/Amber
-        "crit": "\033[38;5;204m",       # Red
+        "accent": "\033[38;5;117m",
+        "secondary": "\033[38;5;141m",
+        "path": "\033[38;5;111m",
+        "ok": "\033[38;5;114m",
+        "warn": "\033[38;5;215m",
+        "crit": "\033[38;5;204m",
+    },
+    "dracula": {
+        "reset": "\033[0m",
+        "bold": "\033[1m",
+        "dim": "\033[38;5;61m",
+        "label": "\033[38;5;255m",
+        "accent": "\033[38;5;117m",
+        "secondary": "\033[38;5;212m",
+        "path": "\033[38;5;141m",
+        "ok": "\033[38;5;84m",
+        "warn": "\033[38;5;228m",
+        "crit": "\033[38;5;203m",
+    },
+    "rose-pine": {
+        "reset": "\033[0m",
+        "bold": "\033[1m",
+        "dim": "\033[38;5;242m",
+        "label": "\033[38;5;254m",
+        "accent": "\033[38;5;152m",
+        "secondary": "\033[38;5;182m",
+        "path": "\033[38;5;73m",
+        "ok": "\033[38;5;109m",
+        "warn": "\033[38;5;222m",
+        "crit": "\033[38;5;204m",
     },
     "nord": {
         "reset": "\033[0m",
         "bold": "\033[1m",
         "dim": "\033[38;5;60m",
         "label": "\033[38;5;254m",
-        "accent": "\033[38;5;110m",     # Frost Cyan
-        "secondary": "\033[38;5;139m",  # Aurora Purple
-        "path": "\033[38;5;109m",       # Frost Blue
-        "ok": "\033[38;5;108m",         # Aurora Green
-        "warn": "\033[38;5;222m",       # Aurora Yellow
-        "crit": "\033[38;5;174m",       # Aurora Red
+        "accent": "\033[38;5;110m",
+        "secondary": "\033[38;5;139m",
+        "path": "\033[38;5;109m",
+        "ok": "\033[38;5;108m",
+        "warn": "\033[38;5;222m",
+        "crit": "\033[38;5;174m",
     },
     "gruvbox": {
         "reset": "\033[0m",
         "bold": "\033[1m",
         "dim": "\033[38;5;245m",
         "label": "\033[38;5;223m",
-        "accent": "\033[38;5;108m",     # Aqua
-        "secondary": "\033[38;5;175m",  # Purple
-        "path": "\033[38;5;109m",       # Blue
-        "ok": "\033[38;5;142m",         # Green
-        "warn": "\033[38;5;214m",       # Yellow
-        "crit": "\033[38;5;167m",       # Red
+        "accent": "\033[38;5;108m",
+        "secondary": "\033[38;5;175m",
+        "path": "\033[38;5;109m",
+        "ok": "\033[38;5;142m",
+        "warn": "\033[38;5;214m",
+        "crit": "\033[38;5;167m",
+    },
+    "solarized": {
+        "reset": "\033[0m",
+        "bold": "\033[1m",
+        "dim": "\033[38;5;240m",
+        "label": "\033[38;5;250m",
+        "accent": "\033[38;5;37m",
+        "secondary": "\033[38;5;125m",
+        "path": "\033[38;5;33m",
+        "ok": "\033[38;5;64m",
+        "warn": "\033[38;5;136m",
+        "crit": "\033[38;5;160m",
     },
 }
 
+BAR_STYLES = ["smooth", "block", "dot", "line", "shaded", "braille"]
+
 BAR_CHARS: Dict[str, tuple[str, str]] = {
+    "smooth": ("█", "░"),
     "block": ("█", "░"),
     "dot": ("●", "○"),
     "line": ("━", "─"),
     "shaded": ("▓", "░"),
+    "braille": ("⣿", "⣀"),
+}
+
+SEPARATORS: Dict[str, str] = {
+    "bar": "│",
+    "dot": "·",
+    "slash": "╱",
+    "chevron": "❯",
 }
 
 
@@ -281,12 +346,12 @@ def save_config(cfg: Dict[str, Any], path: str | None = None) -> str:
 def apply_preset(cfg: Dict[str, Any], preset_name: str) -> Dict[str, Any]:
     if preset_name not in PRESETS:
         raise ValueError(f"Unknown preset '{preset_name}'. Choose from: {', '.join(PRESETS)}")
-    # Preserve user's personal theme, language, barStyle, pathLevels, quota mode
     preserved = {
         "language": cfg.get("language", "en"),
         "theme": cfg.get("theme", "default"),
-        "barStyle": cfg.get("barStyle", "block"),
+        "barStyle": cfg.get("barStyle", "smooth"),
         "barWidth": cfg.get("barWidth", "auto"),
+        "separatorStyle": cfg.get("separatorStyle", "bar"),
         "pathLevels": cfg.get("pathLevels", 2),
         "quota": copy.deepcopy(cfg.get("quota", DEFAULT_CONFIG["quota"])),
     }

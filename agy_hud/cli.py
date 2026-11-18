@@ -1,4 +1,4 @@
-"""Command-line interface and interactive TUI configurator for AGY-Hud."""
+"""Command-line interface, diagnostics, and interactive TUI configurator for AGY-Hud."""
 
 from __future__ import annotations
 import copy
@@ -7,15 +7,18 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from typing import Any, Dict, List, Tuple
 
 from . import __version__
 from .config import (
     AGY_SETTINGS_PATH,
-    BAR_CHARS,
+    BAR_STYLES,
+    CACHE_DIR,
     CONFIG_PATH,
     DEFAULT_CONFIG,
     PRESETS,
+    SEPARATORS,
     THEMES,
     apply_preset,
     load_config,
@@ -26,7 +29,7 @@ from .renderer import render_hud
 
 SAMPLE_STATE: Dict[str, Any] = {
     "cwd": os.getcwd(),
-    "version": "1.4.5",
+    "version": "1.5.11",
     "model": {
         "id": "Gemini 4 Carbon (High)",
         "display_name": "Gemini 4 Carbon (High)",
@@ -100,9 +103,12 @@ def cmd_preview(show_all: bool = False) -> int:
 
     cfg = load_config()
     if not show_all:
-        print(f"\033[90m── AGY-Hud Preview (preset={cfg.get('preset')}, theme={cfg.get('theme')}, width={cols}) ──\033[0m")
+        print(
+            f"\033[90m── AGY-Hud v{__version__} Preview "
+            f"(preset={cfg.get('preset')}, theme={cfg.get('theme')}, bar={cfg.get('barStyle')}) ──\033[0m"
+        )
         sys.stdout.write(render_hud(sample, cfg))
-        print("\033[90m" + "─" * min(cols, 72) + "\033[0m")
+        print("\033[90m" + "─" * min(cols, 76) + "\033[0m")
         return 0
 
     for pname in PRESETS:
@@ -113,16 +119,129 @@ def cmd_preview(show_all: bool = False) -> int:
     return 0
 
 
+def cmd_themes() -> int:
+    cols = shutil.get_terminal_size((100, 24)).columns
+    sample = copy.deepcopy(SAMPLE_STATE)
+    sample["terminal_width"] = cols
+    sample["cwd"] = os.getcwd()
+    base_cfg = load_config()
+    for tname in THEMES:
+        tcfg = copy.deepcopy(base_cfg)
+        tcfg["theme"] = tname
+        print(f"\033[1m▸ Theme: {tname}\033[0m")
+        sys.stdout.write(render_hud(sample, tcfg))
+        print()
+    return 0
+
+
+def cmd_bars() -> int:
+    cols = shutil.get_terminal_size((100, 24)).columns
+    sample = copy.deepcopy(SAMPLE_STATE)
+    sample["terminal_width"] = cols
+    sample["cwd"] = os.getcwd()
+    base_cfg = load_config()
+    for bname in BAR_STYLES:
+        bcfg = copy.deepcopy(base_cfg)
+        bcfg["barStyle"] = bname
+        print(f"\033[1m▸ Bar Style: {bname}\033[0m")
+        sys.stdout.write(render_hud(sample, bcfg))
+        print()
+    return 0
+
+
+def cmd_doctor() -> int:
+    print(f"\033[1;36mAGY-Hud v{__version__} Doctor Diagnostics\033[0m\n")
+    ok_mark = "\033[32m✓\033[0m"
+    warn_mark = "\033[33m!\033[0m"
+    err_mark = "\033[31m✗\033[0m"
+
+    # 1. Python
+    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    print(f"  {ok_mark} Python runtime: {py_ver} ({sys.executable})")
+
+    # 2. Config file
+    if os.path.isfile(CONFIG_PATH):
+        cfg = load_config()
+        print(f"  {ok_mark} Config loaded: {CONFIG_PATH} (preset={cfg.get('preset')}, theme={cfg.get('theme')})")
+    else:
+        cfg = load_config()
+        print(f"  {warn_mark} Config file not created yet (using defaults): {CONFIG_PATH}")
+
+    # 3. Antigravity settings.json
+    if os.path.isfile(AGY_SETTINGS_PATH):
+        try:
+            with open(AGY_SETTINGS_PATH, "r", encoding="utf-8") as f:
+                sdata = json.load(f)
+            sl = sdata.get("statusLine") if isinstance(sdata, dict) else None
+            if isinstance(sl, dict) and sl.get("enabled", True) and sl.get("command"):
+                print(f"  {ok_mark} settings.json statusLine active: {sl.get('command')}")
+            else:
+                print(f"  {warn_mark} settings.json has no active statusLine (run 'agy-hud install')")
+        except Exception as exc:
+            print(f"  {err_mark} settings.json parse error: {exc}")
+    else:
+        print(f"  {warn_mark} {AGY_SETTINGS_PATH} not found")
+
+    # 4. Global skill
+    skill_md = os.path.expanduser("~/.gemini/config/skills/agy-hud/SKILL.md")
+    if os.path.isfile(skill_md):
+        print(f"  {ok_mark} Global /agy-hud skill installed: {skill_md}")
+    else:
+        print(f"  {warn_mark} Global /agy-hud skill missing (run 'agy-hud install')")
+
+    # 5. PATH check
+    which_bin = shutil.which("agy-hud")
+    if which_bin:
+        print(f"  {ok_mark} 'agy-hud' found on PATH: {which_bin}")
+    else:
+        print(f"  {warn_mark} 'agy-hud' not on current shell PATH (check ~/.local/bin)")
+
+    # 6. Render latency benchmark
+    t0 = time.perf_counter()
+    _ = render_hud(SAMPLE_STATE, cfg)
+    cold_ms = (time.perf_counter() - t0) * 1000.0
+    t1 = time.perf_counter()
+    _ = render_hud(SAMPLE_STATE, cfg)
+    warm_ms = (time.perf_counter() - t1) * 1000.0
+    print(f"  {ok_mark} Render latency: {cold_ms:.2f}ms (first) / {warm_ms:.2f}ms (cached) [budget: <300ms]")
+    print(f"  {ok_mark} Cache directory: {CACHE_DIR}")
+    return 0
+
+
+def cmd_export(dest: str | None = None) -> int:
+    cfg = load_config()
+    text = json.dumps(cfg, indent=2, ensure_ascii=False) + "\n"
+    if not dest:
+        sys.stdout.write(text)
+        return 0
+    with open(dest, "w", encoding="utf-8") as f:
+        f.write(text)
+    print(f"\033[32m✓ Exported AGY-Hud config to {dest}\033[0m")
+    return 0
+
+
+def cmd_import(src: str) -> int:
+    if os.path.isfile(src):
+        with open(src, "r", encoding="utf-8") as f:
+            imported = json.load(f)
+    else:
+        imported = json.loads(src)
+    if not isinstance(imported, dict):
+        print("✗ Imported configuration must be a JSON object.", file=sys.stderr)
+        return 1
+    save_config(imported)
+    print(f"\033[32m✓ Imported configuration into {CONFIG_PATH}\033[0m")
+    return cmd_preview(show_all=False)
+
+
 def cmd_install() -> int:
     bin_path = get_bin_script_path()
     os.chmod(bin_path, 0o755)
     render_cmd = f'"{bin_path}" render' if " " in bin_path else f"{bin_path} render"
 
-    # 1. Ensure default config.json exists
     if not os.path.isfile(CONFIG_PATH):
         save_config(copy.deepcopy(DEFAULT_CONFIG))
 
-    # 2. Wire statusLine into ~/.gemini/antigravity-cli/settings.json
     settings: Dict[str, Any] = {}
     if os.path.isfile(AGY_SETTINGS_PATH):
         try:
@@ -146,7 +265,6 @@ def cmd_install() -> int:
         json.dump(settings, f, indent=2, ensure_ascii=False)
         f.write("\n")
 
-    # 3. Install global Antigravity skill so `/agy-hud` works in any workspace
     repo_root = get_repo_root()
     src_skill = os.path.join(repo_root, "skills", "agy-hud")
     dst_skill = os.path.expanduser("~/.gemini/config/skills/agy-hud")
@@ -159,7 +277,6 @@ def cmd_install() -> int:
                 shutil.rmtree(dst_skill)
         shutil.copytree(src_skill, dst_skill)
 
-    # 4. Symlink ~/.local/bin/agy-hud for convenient terminal usage
     local_bin_dir = os.path.expanduser("~/.local/bin")
     os.makedirs(local_bin_dir, exist_ok=True)
     symlink_target = os.path.join(local_bin_dir, "agy-hud")
@@ -223,17 +340,22 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Preset 预设模板", "preset", list(PRESETS.keys())),
     ("Language 界面语言", "language", ["en", "zh", "ja", "ko", "es"]),
     ("Theme 配色主题", "theme", list(THEMES.keys())),
-    ("Bar Style 进度条样式", "barStyle", list(BAR_CHARS.keys())),
+    ("Bar Style 进度条样式", "barStyle", BAR_STYLES),
+    ("Separator 分隔符样式", "separatorStyle", list(SEPARATORS.keys())),
     ("Layout 布局模式", "lineLayout", ["auto", "expanded", "compact"]),
     ("Quota Mode 额度显示方式", "quota.mode", ["remaining", "used"]),
     ("Quota Windows 额度周期", "quota.windows", ["both", "5h", "7d", "all"]),
     ("Quota Reset Timer 刷新倒计时", "quota.showReset", [True, False]),
     ("Pace Warning 超速消耗预警(⚡)", "quota.showPaceWarning", [True, False]),
+    ("In-Bar Pace Tick 进度条目标刻度", "quota.showPaceMarker", [True, False]),
     ("Context Value 上下文数值", "display.contextValue", ["auto", "percent", "both", "tokens", "remaining"]),
+    ("Compact Hint 满载压缩提示(/compact)", "display.showCompactHint", [True, False]),
     ("Show Tools 工具调用统计", "display.showTools", ["working", True, False]),
+    ("Show Tool Targets 显示操作目标文件", "display.showToolTargets", [True, False]),
     ("Show Subagents 子智能体状态", "display.showAgents", [True, False]),
     ("Show Git Status 显示Git分支", "gitStatus.enabled", [True, False]),
     ("Git File Stats 显示Git文件增改", "gitStatus.showFileStats", [True, False]),
+    ("Show Turn Count 显示对话轮数", "display.showTurns", [True, False]),
     ("Show Session Duration 会话时长", "display.showDuration", [True, False]),
     ("Show Cache Hit% 缓存命中率", "display.showCache", [True, False]),
     ("Show Cost 显示账单估算", "display.showCost", [True, False]),
@@ -310,7 +432,7 @@ def cmd_interactive_config() -> int:
 
     try:
         while True:
-            cols = shutil.get_terminal_size((100, 28)).columns
+            cols, rows = shutil.get_terminal_size((100, 30))
             sample = copy.deepcopy(SAMPLE_STATE)
             sample["terminal_width"] = cols
             sample["cwd"] = os.getcwd()
@@ -328,18 +450,23 @@ def cmd_interactive_config() -> int:
                 "\033[90m[↑/↓] 选择项   [←/→/Space/Enter] 切换值   [s/q] 保存退出   [r] 恢复默认\033[0m\n\n"
             )
 
-            for i, (title, dotted, choices) in enumerate(MENU_ITEMS):
+            # Scrollable viewport when terminal height is small
+            max_visible = max(8, rows - 11)
+            start_idx = max(0, min(cursor - max_visible // 2, len(MENU_ITEMS) - max_visible))
+            end_idx = min(len(MENU_ITEMS), start_idx + max_visible)
+
+            for i in range(start_idx, end_idx):
+                title, dotted, _ = MENU_ITEMS[i]
                 val = _get_nested(cfg, dotted)
                 pointer = "\033[1;36m❯\033[0m" if i == cursor else " "
                 title_col = "\033[1;37m" if i == cursor else "\033[37m"
-                val_str = str(val)
                 if val is True:
                     v_disp = "\033[32mon\033[0m"
                 elif val is False:
                     v_disp = "\033[90moff\033[0m"
                 else:
-                    v_disp = f"\033[36m{val_str}\033[0m"
-                sys.stdout.write(f" {pointer} {title_col}{title:<34}\033[0m ◀ {v_disp} ▶\n")
+                    v_disp = f"\033[36m{val}\033[0m"
+                sys.stdout.write(f" {pointer} {title_col}{title:<36}\033[0m ◀ {v_disp} ▶\n")
 
             sys.stdout.flush()
             key = _read_key()
@@ -373,9 +500,14 @@ HELP_TEXT = f"""\033[1;36mAGY-Hud v{__version__}\033[0m — claude-hud style sta
   agy-hud                        Open interactive TUI configurator (or render if piped)
   agy-hud config                 Open interactive TUI configurator with live preview
   agy-hud preset [name]          Apply preset: essential | full | compact | minimal
-  agy-hud set <key> <value>      Update a setting (e.g. agy-hud set theme catppuccin)
+  agy-hud themes                 Preview all 8 color themes in your terminal
+  agy-hud bars                   Preview all 6 progress bar styles (smooth, braille, etc.)
+  agy-hud set <key> <value>      Update a setting (e.g. agy-hud set theme dracula)
   agy-hud get [key]              Show current configuration JSON (or a dotted key)
+  agy-hud export [file]          Export config JSON for syncing across computers
+  agy-hud import <file|json>     Import a saved config file or JSON string
   agy-hud preview [--all]        Preview HUD in terminal (--all previews every preset)
+  agy-hud doctor                 Run environment diagnostics & render speed benchmark
   agy-hud reset                  Reset configuration to defaults
   agy-hud install                Wire AGY-Hud into ~/.gemini/antigravity-cli/settings.json
   agy-hud update                 Git pull latest AGY-Hud and re-verify installation
@@ -407,6 +539,19 @@ def main(argv: List[str] | None = None) -> int:
         return cmd_interactive_config()
     if sub == "preview":
         return cmd_preview(show_all=("--all" in rest or "-a" in rest))
+    if sub == "themes":
+        return cmd_themes()
+    if sub == "bars":
+        return cmd_bars()
+    if sub == "doctor":
+        return cmd_doctor()
+    if sub == "export":
+        return cmd_export(rest[0] if rest else None)
+    if sub == "import":
+        if not rest:
+            print("Usage: agy-hud import <file-or-json>", file=sys.stderr)
+            return 1
+        return cmd_import(rest[0])
     if sub == "preset":
         cfg = load_config()
         if not rest:

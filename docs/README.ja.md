@@ -94,11 +94,16 @@ agy-hud preview --all
 # プリセット変更: essential (デフォルト) | full | compact | minimal
 agy-hud preset full
 
-# カラーテーマ変更: default | catppuccin | tokyo-night | nord | gruvbox
-agy-hud set theme catppuccin
+# カラーテーマ変更 (全8種): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+agy-hud set theme dracula
+agy-hud themes
 
-# プログレスバーのスタイル変更: block (█░) | dot (●○) | line (━─) | shaded (▓░)
-agy-hud set barStyle dot
+# プログレスバーのスタイル変更 (全6種): smooth (█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (⣿⣄⣀)
+agy-hud set barStyle smooth
+agy-hud bars
+
+# 環境診断＆レンダリング速度ベンチマーク
+agy-hud doctor
 
 # 表示言語を日本語に変更: en | zh | ja | ko | es
 agy-hud set language ja

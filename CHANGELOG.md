@@ -1,0 +1,22 @@
+# Changelog
+
+## v1.1.0 (2026-11-18)
+
+### New Features
+- **High-Precision Sub-Pixel Progress Bars (`smooth` & `braille`)**: Added 80-step Unicode eighth-block (`█▉▊▋▌▍▎▏`) and Braille (`⣿⣷⣧⣇⡇⡆⡄⡀⣀`) bar styles (`smooth` is now the default).
+- **Visual In-Bar Pace Target Tick (`quota.showPaceMarker`)**: Renders a subtle target marker inside the remaining quota bar whenever consumption outpaces the linear reset timer.
+- **Active Tool Target Context (`display.showToolTargets`)**: Live running tools now display the target filename, command summary, or search query (e.g., `▸ Edit renderer.py`, `▸ Bash git push`).
+- **Smart Context Compaction Alert (`display.showCompactHint`)**: Automatically displays a `(/compact)` hint when context usage reaches `≥85%`.
+- **Conversation Turn Counter (`💬 N`)**: Added turn tracking (`display.showTurns`, enabled in the `full` preset).
+- **3 New Color Themes & 4 Separator Styles**: Added `dracula`, `rose-pine`, and `solarized` themes (8 themes total), plus `separatorStyle` (`│`, `·`, `╱`, `❯`).
+- **Diagnostics & Cross-Machine Config Sync**: Added `agy-hud doctor`, `agy-hud themes`, `agy-hud bars`, `agy-hud export`, and `agy-hud import`.
+
+### Performance Optimizations
+- **Incremental `transcript.jsonl` Cache**: Caches parsed transcript metrics by `(size, mtime_ns)` in `~/.gemini/antigravity-cli/agy-hud/.cache/`, cutting warm render latency to `<0.3ms`.
+- **2-Second Git Status TTL Cache**: Reduces `git status` subprocess spawns by `>85%` during rapid 300ms streaming ticks while keeping dirty/branch badges fresh.
+
+---
+
+## v1.0.0 (2026-11-18)
+
+- Initial release of AGY-Hud with `essential`, `full`, `compact`, and `minimal` presets, `5h` + `7d` weekly & `3p` quota gauges, interactive TUI configurator (`agy-hud config`), `/agy-hud` skill, and 5-language documentation (`EN`, `ZH`, `JA`, `KO`, `ES`).

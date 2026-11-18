@@ -1,4 +1,4 @@
-"""Core claude-hud style statusline renderer for AGY-Hud."""
+"""Core claude-hud style statusline renderer for AGY-Hud v1.1."""
 
 from __future__ import annotations
 import datetime
@@ -7,11 +7,14 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Tuple
 
-from .config import BAR_CHARS, THEMES
+from .config import BAR_CHARS, SEPARATORS, THEMES
 from .git_info import get_git_status
 from .transcript import parse_transcript
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+SMOOTH_BLOCKS = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"]
+BRAILLE_STEPS = ["⣀", "⣄", "⣤", "⣦", "⣶", "⣷", "⣿"]
 
 TOOL_DISPLAY_NAMES = {
     "read_file": "Read",
@@ -24,11 +27,14 @@ TOOL_DISPLAY_NAMES = {
     "manage_task": "Task",
     "ask_question": "Ask",
     "run_workflow": "Workflow",
+    "grep_search": "Grep",
+    "find_by_name": "Find",
 }
 
 
 def short_tool_name(name: str) -> str:
     return TOOL_DISPLAY_NAMES.get(name, name)
+
 
 I18N = {
     "en": {
@@ -45,6 +51,7 @@ I18N = {
         "task": "task",
         "tasks": "tasks",
         "cache": "cache",
+        "turns": "turns",
     },
     "zh": {
         "ctx_long": "上下文",
@@ -60,6 +67,7 @@ I18N = {
         "task": "任务",
         "tasks": "任务",
         "cache": "缓存",
+        "turns": "轮",
     },
     "ja": {
         "ctx_long": "コンテキスト",
@@ -75,6 +83,7 @@ I18N = {
         "task": "タスク",
         "tasks": "タスク",
         "cache": "キャッシュ",
+        "turns": "ターン",
     },
     "ko": {
         "ctx_long": "컨텍스트",
@@ -90,6 +99,7 @@ I18N = {
         "task": "작업",
         "tasks": "작업",
         "cache": "캐시",
+        "turns": "턴",
     },
     "es": {
         "ctx_long": "Contexto",
@@ -105,6 +115,7 @@ I18N = {
         "task": "tarea",
         "tasks": "tareas",
         "cache": "caché",
+        "turns": "turnos",
     },
 }
 
@@ -125,10 +136,71 @@ def make_bar(
     color: str,
     palette: Dict[str, str],
     width: int = 10,
-    style: str = "block",
+    style: str = "smooth",
     cap_99: bool = False,
+    pace_pct: float | None = None,
 ) -> str:
     pct = max(0.0, min(100.0, pct))
+    rst = palette["reset"]
+    dim = palette["dim"]
+    warn = palette["warn"]
+
+    pace_idx: int | None = None
+    if pace_pct is not None and 0.0 < pace_pct < 100.0:
+        pace_idx = min(width - 1, max(0, int(round((pace_pct / 100.0) * (width - 1)))))
+
+    # High-resolution smooth 1/8th fractional block bar
+    if style == "smooth":
+        exact_cells = (pct / 100.0) * width
+        if cap_99 and 96.0 <= pct < 99.6:
+            full_cells = width - 1
+            eighth = 5
+        else:
+            total_eighths = int(round(exact_cells * 8))
+            if cap_99 and pct < 99.6 and total_eighths >= width * 8:
+                total_eighths = width * 8 - 2
+            elif 0.05 < pct and total_eighths == 0:
+                total_eighths = 1
+            full_cells = total_eighths // 8
+            eighth = total_eighths % 8
+
+        cells: List[str] = []
+        for i in range(width):
+            if i < full_cells:
+                cells.append(f"{color}█{rst}")
+            elif i == full_cells and eighth > 0:
+                cells.append(f"{color}{SMOOTH_BLOCKS[eighth]}{rst}")
+            elif pace_idx is not None and i == pace_idx:
+                cells.append(f"{warn}│{rst}")
+            else:
+                cells.append(f"{dim}░{rst}")
+        return "".join(cells)
+
+    # High-resolution Braille bar
+    if style == "braille":
+        exact_cells = (pct / 100.0) * width
+        steps_per_cell = len(BRAILLE_STEPS) - 1  # 6 sub-steps
+        total_steps = int(round(exact_cells * steps_per_cell))
+        if cap_99 and pct < 99.5 and total_steps >= width * steps_per_cell:
+            total_steps = width * steps_per_cell - 1
+        elif 0.05 < pct and total_steps == 0:
+            total_steps = 1
+        full_cells = total_steps // steps_per_cell
+        rem_step = total_steps % steps_per_cell
+
+        cells = []
+        for i in range(width):
+            if i < full_cells:
+                cells.append(f"{color}⣿{rst}")
+            elif i == full_cells and rem_step > 0:
+                cells.append(f"{color}{BRAILLE_STEPS[rem_step]}{rst}")
+            elif pace_idx is not None and i == pace_idx:
+                cells.append(f"{warn}⡇{rst}")
+            else:
+                cells.append(f"{dim}⣀{rst}")
+        return "".join(cells)
+
+    # Discrete cell styles: block, dot, line, shaded
     fill_ch, empty_ch = BAR_CHARS.get(style, BAR_CHARS["block"])
     if cap_99 and 88.0 <= pct < 99.5:
         filled = width - 1
@@ -137,15 +209,16 @@ def make_bar(
     else:
         filled = int(round((pct / 100.0) * width))
     filled = max(0, min(width, filled))
-    empty = width - filled
-    rst = palette["reset"]
-    dim = palette["dim"]
-    out = ""
-    if filled > 0:
-        out += f"{color}{fill_ch * filled}{rst}"
-    if empty > 0:
-        out += f"{dim}{empty_ch * empty}{rst}"
-    return out
+
+    cells = []
+    for i in range(width):
+        if i < filled:
+            cells.append(f"{color}{fill_ch}{rst}")
+        elif pace_idx is not None and i == pace_idx:
+            cells.append(f"{warn}│{rst}")
+        else:
+            cells.append(f"{dim}{empty_ch}{rst}")
+    return "".join(cells)
 
 
 def fmt_tokens(n: float) -> str:
@@ -330,7 +403,7 @@ def select_quota_buckets(
 def format_pct(val: float) -> str:
     if val >= 99.95:
         return "100%"
-    if val <= 0.04 and val > 0.0:
+    if 0.0 < val <= 0.04:
         return "<0.1%"
     if val >= 10.0 and abs(val - round(val)) < 0.05:
         return f"{val:.0f}%"
@@ -351,7 +424,8 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     warn = pal["warn"]
     crit = pal["crit"]
 
-    sep = f" {dim}│{rst} "
+    sep_char = SEPARATORS.get(str(cfg.get("separatorStyle") or "bar"), "│")
+    sep = f" {dim}{sep_char}{rst} "
     dot_sep = f" {dim}·{rst} "
 
     lang = str(cfg.get("language") or "en").lower()
@@ -369,7 +443,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         bar_width = raw_bw
     else:
         bar_width = 10 if wide else 8
-    bar_style = str(cfg.get("barStyle") or "block")
+    bar_style = str(cfg.get("barStyle") or "smooth")
 
     # Parse model & effort
     model_obj = data.get("model")
@@ -387,21 +461,32 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             effort = m_paren.group(1).lower()
         model_name = model_name[: m_paren.start()].strip()
 
-    # Optional transcript inspection (only parse file when needed!)
+    # Optional transcript inspection (cached by size & mtime_ns)
     agent_state = str(data.get("agent_state") or "idle").strip().lower()
     is_working = bool(agent_state and agent_state != "idle")
     show_tools_cfg = disp.get("showTools", "working")
     want_tools = (show_tools_cfg is True) or (show_tools_cfg == "working" and is_working)
     need_transcript = bool(
-        want_tools or disp.get("showAgents", True) or disp.get("showDuration", False) or disp.get("showCache", False)
+        want_tools
+        or disp.get("showAgents", True)
+        or disp.get("showDuration", False)
+        or disp.get("showCache", False)
+        or disp.get("showTurns", False)
     )
     tx_info = (
         parse_transcript(data.get("transcript_path"))
         if need_transcript
-        else {"duration_seconds": None, "tool_counts": [], "running_tools": [], "subagents": [], "cache_hit_pct": None}
+        else {
+            "duration_seconds": None,
+            "turn_count": 0,
+            "tool_counts": [],
+            "running_tools": [],
+            "subagents": [],
+            "cache_hit_pct": None,
+        }
     )
 
-    # --- Build Model / Mode / Path segments ---
+    # --- Line 1: Model / Mode / Path / Session Telemetry ---
     line1_parts: List[str] = []
 
     if disp.get("showModel", True):
@@ -438,6 +523,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         git_badge = get_git_status(cwd, vcs_type, git_cfg, pal)
         line1_parts.append(f"{path_col}{shorten_path(cwd, levels)}{rst}{git_badge}")
 
+    if disp.get("showTurns", False) and tx_info.get("turn_count", 0) > 0:
+        t_cnt = int(tx_info["turn_count"])
+        line1_parts.append(f"{dim}💬 {t_cnt}{rst}")
+
     if disp.get("showDuration", False) and tx_info.get("duration_seconds") is not None:
         line1_parts.append(f"{dim}⏱ {fmt_duration(tx_info['duration_seconds'], compact=True)}{rst}")
 
@@ -464,7 +553,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     if is_working:
         line1_parts.append(f"{ok}● {agent_state}{rst}")
 
-    # --- Build Context segment ---
+    # --- Line 2: Context & Quota Gauges ---
     cw = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
     win_size = float(cw.get("context_window_size") or 0)
     if cw.get("used_percentage") is not None:
@@ -500,19 +589,22 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     else:
         ctx_num = f"{c_col}{format_pct(ctx_pct)}{rst}"
 
+    if disp.get("showCompactHint", True) and ctx_pct >= 85.0:
+        ctx_num += f" {warn}(/compact){rst}"
+
     if disp.get("showContextBar", True):
         cbar = make_bar(ctx_pct, c_col, pal, width=bar_width, style=bar_style)
         ctx_seg = f"{lbl}{ctx_label}{rst} {cbar} {ctx_num}"
     else:
         ctx_seg = f"{lbl}{tr['ctx_short']}{rst} {ctx_num}"
 
-    # --- Build Quota segments ---
     quota_segs: List[str] = []
     if disp.get("showQuota", True):
         q_mode = str(q_cfg.get("mode") or "remaining").lower()
         win_filter = str(q_cfg.get("windows") or "both")
         show_reset = bool(q_cfg.get("showReset", True))
         show_pace = bool(q_cfg.get("showPaceWarning", True))
+        show_pace_marker = bool(q_cfg.get("showPaceMarker", True))
         show_qbar = bool(disp.get("quotaBarEnabled", True))
 
         buckets, show_prefix = select_quota_buckets(data.get("quota"), model_name, win_filter)
@@ -540,19 +632,31 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                     mode_tag = f" {dim}{tr['left']}{rst}" if wide else ""
                     cap_flag = True
 
-                # Optional pace warning when burning faster than window elapsed time
                 pace_icon = ""
-                if show_pace and reset_sec is not None:
+                pace_bar_pct: float | None = None
+                if reset_sec is not None:
                     win_tot = window_total_seconds(key)
                     if win_tot and 0 < reset_sec <= win_tot:
                         elapsed_frac = 1.0 - (reset_sec / win_tot)
                         used_frac = 1.0 - (rem_pct / 100.0)
-                        if used_frac > 0.25 and (used_frac - elapsed_frac) > 0.18:
+                        if show_pace and used_frac > 0.25 and (used_frac - elapsed_frac) > 0.18:
                             pace_icon = f"{warn}⚡{rst}"
+                        if show_pace_marker and q_mode == "remaining":
+                            ideal_rem_pct = (reset_sec / win_tot) * 100.0
+                            if ideal_rem_pct > rem_pct + 8.0:
+                                pace_bar_pct = ideal_rem_pct
 
                 pct_str = f"{q_col}{format_pct(shown_pct)}{rst}{pace_icon}{mode_tag}"
                 if show_qbar:
-                    qbar = make_bar(shown_pct, q_col, pal, width=bar_width, style=bar_style, cap_99=cap_flag)
+                    qbar = make_bar(
+                        shown_pct,
+                        q_col,
+                        pal,
+                        width=bar_width,
+                        style=bar_style,
+                        cap_99=cap_flag,
+                        pace_pct=pace_bar_pct,
+                    )
                     seg = f"{lbl}{q_lbl}{rst} {qbar} {pct_str}"
                 else:
                     seg = f"{lbl}{q_lbl}{rst} {pct_str}"
@@ -584,18 +688,29 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         out_lines.append(ctx_seg)
         out_lines.append(sep.join(quota_segs))
 
-    # --- Optional Line 3: Live Tools & Subagents (claude-hud style) ---
+    # --- Optional Line 3: Live Tools (with active targets) & Subagents ---
     activity_parts: List[str] = []
+    show_targets = bool(disp.get("showToolTargets", True))
     if want_tools:
         running = tx_info.get("running_tools") or []
         if running:
-            run_txt = ", ".join(short_tool_name(r) for r in running[:2])
-            activity_parts.append(f"{warn}▸ {run_txt}{rst}")
+            run_labels = []
+            for item in running[:2]:
+                if isinstance(item, (list, tuple)) and len(item) == 2:
+                    r_name, r_target = item[0], item[1]
+                else:
+                    r_name, r_target = str(item), ""
+                sname = short_tool_name(r_name)
+                if show_targets and r_target:
+                    run_labels.append(f"{sname} {dim}{r_target}{rst}{warn}")
+                else:
+                    run_labels.append(sname)
+            activity_parts.append(f"{warn}▸ {', '.join(run_labels)}{rst}")
 
         t_counts = tx_info.get("tool_counts") or []
         if t_counts:
             max_tools = 4 if wide else 3
-            top_tools = t_counts[-max_tools:]
+            top_tools = t_counts[:max_tools]
             formatted_tools = [
                 f"{ok}✓{rst} {dim}{short_tool_name(name)}{rst}" + (f" {sec}×{cnt}{rst}" if cnt > 1 else "")
                 for name, cnt in top_tools

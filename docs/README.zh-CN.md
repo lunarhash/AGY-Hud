@@ -95,11 +95,20 @@ agy-hud preview --all
 # 一键切换预设: essential (默认) | full | compact | minimal
 agy-hud preset full
 
-# 切换配色主题: default | catppuccin | tokyo-night | nord | gruvbox
-agy-hud set theme catppuccin
+# 切换配色主题 (内置8套): default | catppuccin | tokyo-night | dracula | rose-pine | nord | gruvbox | solarized
+agy-hud set theme dracula
+agy-hud themes
 
-# 切换进度条样式: block (█░) | dot (●○) | line (━─) | shaded (▓░)
-agy-hud set barStyle dot
+# 切换进度条样式 (内置6种): smooth (高精度█▋░) | block (█░) | dot (●○) | line (━─) | shaded (▓░) | braille (盲文点阵⣿⣄⣀)
+agy-hud set barStyle smooth
+agy-hud bars
+
+# 环境自检与渲染耗时基准测试
+agy-hud doctor
+
+# 导出 / 导入个性化配置（跨设备快速同步外观）
+agy-hud export my-hud.json
+agy-hud import my-hud.json
 
 # 切换界面语言标签: en | zh | ja | ko | es
 agy-hud set language zh
