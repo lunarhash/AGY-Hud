@@ -1,0 +1,572 @@
+"""Core claude-hud style statusline renderer for AGY-Hud."""
+
+from __future__ import annotations
+import datetime
+import os
+import re
+import unicodedata
+from typing import Any, Dict, List, Tuple
+
+from .config import BAR_CHARS, THEMES
+from .git_info import get_git_status
+from .transcript import parse_transcript
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+TOOL_DISPLAY_NAMES = {
+    "read_file": "Read",
+    "write_file": "Write",
+    "edit_file": "Edit",
+    "run_command": "Bash",
+    "search_web": "Web",
+    "invoke_subagent": "Agent",
+    "send_message": "Msg",
+    "manage_task": "Task",
+    "ask_question": "Ask",
+    "run_workflow": "Workflow",
+}
+
+
+def short_tool_name(name: str) -> str:
+    return TOOL_DISPLAY_NAMES.get(name, name)
+
+I18N = {
+    "en": {
+        "ctx_long": "Context",
+        "ctx_short": "Ctx",
+        "5h": "5h",
+        "24h": "24h",
+        "7d": "7d",
+        "30d": "30d",
+        "wtu_7d": "WTU(7d)",
+        "quota": "Quota",
+        "left": "left",
+        "used": "used",
+        "task": "task",
+        "tasks": "tasks",
+        "cache": "cache",
+    },
+    "zh": {
+        "ctx_long": "上下文",
+        "ctx_short": "上下文",
+        "5h": "5h额度",
+        "24h": "日额度",
+        "7d": "周额度",
+        "30d": "月额度",
+        "wtu_7d": "WTU周额度",
+        "quota": "额度",
+        "left": "剩余",
+        "used": "已用",
+        "task": "任务",
+        "tasks": "任务",
+        "cache": "缓存",
+    },
+}
+
+
+def display_width(text: str) -> int:
+    clean = ANSI_RE.sub("", text)
+    w = 0
+    for ch in clean:
+        if unicodedata.east_asian_width(ch) in ("W", "F"):
+            w += 2
+        else:
+            w += 1
+    return w
+
+
+def make_bar(
+    pct: float,
+    color: str,
+    palette: Dict[str, str],
+    width: int = 10,
+    style: str = "block",
+    cap_99: bool = False,
+) -> str:
+    pct = max(0.0, min(100.0, pct))
+    fill_ch, empty_ch = BAR_CHARS.get(style, BAR_CHARS["block"])
+    if cap_99 and 88.0 <= pct < 99.5:
+        filled = width - 1
+    elif cap_99 and 0.05 < pct < (100.0 / width / 2.0):
+        filled = 1
+    else:
+        filled = int(round((pct / 100.0) * width))
+    filled = max(0, min(width, filled))
+    empty = width - filled
+    rst = palette["reset"]
+    dim = palette["dim"]
+    out = ""
+    if filled > 0:
+        out += f"{color}{fill_ch * filled}{rst}"
+    if empty > 0:
+        out += f"{dim}{empty_ch * empty}{rst}"
+    return out
+
+
+def fmt_tokens(n: float) -> str:
+    if n >= 999_500:
+        val = n / 1_048_576.0 if abs(n - 1_048_576) < 60_000 else n / 1_000_000.0
+        return f"{val:.0f}M" if abs(val - round(val)) < 0.05 else f"{val:.1f}M"
+    if n >= 1_000:
+        return f"{int(round(n / 1_000.0))}k"
+    return str(int(n))
+
+
+def fmt_duration(seconds: float, compact: bool = False) -> str:
+    sec = int(max(0, seconds))
+    sp = "" if compact else " "
+    if sec < 60:
+        return f"{sec}s" if sec > 0 and not compact else "<1m"
+    if sec < 3600:
+        return f"{sec // 60}m"
+    if sec < 86400:
+        h = sec // 3600
+        m = (sec % 3600) // 60
+        return f"{h}h{sp}{m}m" if m > 0 else f"{h}h"
+    d = sec // 86400
+    h = (sec % 86400) // 3600
+    return f"{d}d{sp}{h}h" if h > 0 else f"{d}d"
+
+
+def shorten_path(path: str, levels: int = 2) -> str:
+    if not path:
+        return "~"
+    levels = max(1, int(levels))
+    home = os.path.expanduser("~")
+    if path == home:
+        return "~"
+    if path.startswith(home + os.sep):
+        rel = path[len(home) + 1 :]
+        parts = [p for p in rel.split(os.sep) if p]
+        if len(parts) <= levels:
+            return "~/" + "/".join(parts)
+        return "~/…/" + "/".join(parts[-levels:])
+    parts = [p for p in path.split(os.sep) if p]
+    if len(parts) <= levels:
+        return path
+    return "/…/" + "/".join(parts[-levels:])
+
+
+def parse_reset_seconds(info: Dict[str, Any]) -> float | None:
+    sec = info.get("reset_in_seconds")
+    if isinstance(sec, (int, float)) and sec >= 0:
+        return float(sec)
+    ts = info.get("reset_time")
+    if isinstance(ts, str) and ts:
+        try:
+            dt = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            now = datetime.datetime.now(datetime.timezone.utc)
+            return max(0.0, (dt - now).total_seconds())
+        except Exception:
+            return None
+    return None
+
+
+def window_total_seconds(key: str) -> float | None:
+    k = key.lower()
+    if "5h" in k or "5hr" in k or "hourly" in k:
+        return 5 * 3600.0
+    if "daily" in k or "24h" in k or "1d" in k:
+        return 24 * 3600.0
+    if "weekly" in k or "7d" in k or "week" in k:
+        return 7 * 86400.0
+    return None
+
+
+def bucket_label(key: str, lang: str, show_provider_prefix: bool) -> str:
+    tr = I18N.get(lang, I18N["en"])
+    k = key.lower()
+    prefix = ""
+    if show_provider_prefix:
+        if k.startswith("3p"):
+            prefix = "3p "
+        elif k.startswith("gemini"):
+            prefix = "Gem "
+
+    if "5h" in k or "5hr" in k or "hourly" in k:
+        return f"{prefix}{tr['5h']}"
+    if "daily" in k or "24h" in k or "1d" in k:
+        return f"{prefix}{tr['24h']}"
+    if "weekly" in k or "7d" in k or "week" in k:
+        if "wtu" in k:
+            return tr["wtu_7d"]
+        return f"{prefix}{tr['7d']}"
+    if "monthly" in k or "30d" in k:
+        return f"{prefix}{tr['30d']}"
+    cleaned = k.replace("-", " ").replace("_", " ").strip()
+    return cleaned.title() if len(cleaned) <= 10 else tr["quota"]
+
+
+def select_quota_buckets(
+    quota_obj: Any, model_name: str, windows_filter: str
+) -> Tuple[List[Tuple[str, float, float | None]], bool]:
+    if not isinstance(quota_obj, dict) or not quota_obj:
+        return [], False
+
+    model_low = model_name.lower()
+    model_tokens = set(re.findall(r"[a-z0-9]+", model_low))
+    is_gemini = "gemini" in model_low
+    win_mode = str(windows_filter or "both").lower()
+
+    parsed: List[Tuple[str, float, float | None]] = []
+    for key, info in quota_obj.items():
+        if not isinstance(info, dict):
+            continue
+        rem_pct = None
+        if "remaining_fraction" in info and info["remaining_fraction"] is not None:
+            val = float(info["remaining_fraction"])
+            rem_pct = val if val > 1.0001 else val * 100.0
+        elif "remaining_percentage" in info and info["remaining_percentage"] is not None:
+            rem_pct = float(info["remaining_percentage"])
+        elif "reset_time" in info or "reset_in_seconds" in info:
+            rem_pct = 0.0
+
+        if rem_pct is None:
+            continue
+
+        rem_pct = max(0.0, min(100.0, rem_pct))
+        reset_sec = parse_reset_seconds(info)
+        parsed.append((key, rem_pct, reset_sec))
+
+    if not parsed:
+        return [], False
+
+    if win_mode == "all":
+        relevant = parsed
+        show_prefix = True
+    else:
+        relevant = []
+        for key, rem_pct, reset_sec in parsed:
+            k_low = key.lower()
+            key_tokens = set(re.findall(r"[a-z0-9]+", k_low))
+            if is_gemini:
+                if k_low.startswith("3p") or any(x in key_tokens for x in ("claude", "gpt")):
+                    continue
+                sub_models = key_tokens & {"argon", "carbon", "flash", "lite", "pro"}
+                if sub_models and not sub_models.issubset(model_tokens):
+                    continue
+                relevant.append((key, rem_pct, reset_sec))
+            else:
+                if k_low.startswith("gemini"):
+                    continue
+                relevant.append((key, rem_pct, reset_sec))
+
+        if not relevant:
+            relevant = parsed
+        show_prefix = not is_gemini
+
+        if win_mode == "5h":
+            filtered = [x for x in relevant if "5h" in x[0].lower() or "hourly" in x[0].lower()]
+            if filtered:
+                relevant = filtered
+        elif win_mode in ("7d", "weekly"):
+            filtered = [x for x in relevant if "weekly" in x[0].lower() or "7d" in x[0].lower()]
+            if filtered:
+                relevant = filtered
+
+    def sort_key(item: Tuple[str, float, float | None]):
+        key, _, reset_sec = item
+        k_low = key.lower()
+        prov_order = 0 if k_low.startswith("gemini") else 1
+        if "5h" in k_low or "hourly" in k_low:
+            win_order = 0
+        elif "daily" in k_low or "24h" in k_low:
+            win_order = 1
+        elif "weekly" in k_low or "7d" in k_low:
+            win_order = 2
+        else:
+            win_order = 3
+        return (prov_order if win_mode == "all" else 0, win_order, reset_sec if reset_sec is not None else 1e12, key)
+
+    relevant.sort(key=sort_key)
+    return relevant, show_prefix
+
+
+def format_pct(val: float) -> str:
+    if val >= 99.95:
+        return "100%"
+    if val <= 0.04 and val > 0.0:
+        return "<0.1%"
+    if val >= 10.0 and abs(val - round(val)) < 0.05:
+        return f"{val:.0f}%"
+    return f"{val:.1f}%"
+
+
+def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+    theme_name = str(cfg.get("theme") or "default")
+    pal = THEMES.get(theme_name, THEMES["default"])
+    rst = pal["reset"]
+    bold = pal["bold"]
+    dim = pal["dim"]
+    lbl = pal["label"]
+    acc = pal["accent"]
+    sec = pal["secondary"]
+    path_col = pal["path"]
+    ok = pal["ok"]
+    warn = pal["warn"]
+    crit = pal["crit"]
+
+    sep = f" {dim}│{rst} "
+    dot_sep = f" {dim}·{rst} "
+
+    lang = str(cfg.get("language") or "en").lower()
+    tr = I18N.get(lang, I18N["en"])
+    disp = cfg.get("display") if isinstance(cfg.get("display"), dict) else {}
+    git_cfg = cfg.get("gitStatus") if isinstance(cfg.get("gitStatus"), dict) else {}
+    q_cfg = cfg.get("quota") if isinstance(cfg.get("quota"), dict) else {}
+
+    term_width = int(data.get("terminal_width") or 100)
+    layout = str(cfg.get("lineLayout") or "auto").lower()
+    wide = term_width >= 114
+
+    raw_bw = cfg.get("barWidth", "auto")
+    if isinstance(raw_bw, int) and 4 <= raw_bw <= 24:
+        bar_width = raw_bw
+    else:
+        bar_width = 10 if wide else 8
+    bar_style = str(cfg.get("barStyle") or "block")
+
+    # Parse model & effort
+    model_obj = data.get("model")
+    model_name = "Gemini"
+    effort = ""
+    if isinstance(model_obj, dict):
+        model_name = str(model_obj.get("display_name") or model_obj.get("id") or "Gemini")
+        effort = str(model_obj.get("effort") or "").strip().lower()
+    elif isinstance(model_obj, str) and model_obj:
+        model_name = model_obj
+
+    m_paren = re.search(r"\s*\((low|medium|high|xhigh|max)\)\s*$", model_name, flags=re.IGNORECASE)
+    if m_paren:
+        if not effort:
+            effort = m_paren.group(1).lower()
+        model_name = model_name[: m_paren.start()].strip()
+
+    # Optional transcript inspection (only parse file when needed!)
+    agent_state = str(data.get("agent_state") or "idle").strip().lower()
+    is_working = bool(agent_state and agent_state != "idle")
+    show_tools_cfg = disp.get("showTools", "working")
+    want_tools = (show_tools_cfg is True) or (show_tools_cfg == "working" and is_working)
+    need_transcript = bool(
+        want_tools or disp.get("showAgents", True) or disp.get("showDuration", False) or disp.get("showCache", False)
+    )
+    tx_info = (
+        parse_transcript(data.get("transcript_path"))
+        if need_transcript
+        else {"duration_seconds": None, "tool_counts": [], "running_tools": [], "subagents": [], "cache_hit_pct": None}
+    )
+
+    # --- Build Model / Mode / Path segments ---
+    line1_parts: List[str] = []
+
+    if disp.get("showModel", True):
+        short_model = model_name
+        if layout == "compact":
+            short_model = re.sub(r"^Gemini\s+\d+(\.\d+)?\s+", "", model_name).strip() or model_name
+        effort_str = ""
+        if disp.get("showEffort", True) and effort:
+            e_col = sec if effort in ("high", "xhigh", "max") else (acc if effort == "medium" else dim)
+            effort_str = f"{dot_sep}{e_col}{effort}{rst}"
+        tier_str = ""
+        if disp.get("showTier", True):
+            raw_tier = str(data.get("plan_tier") or "").strip()
+            tier = re.sub(r"^Google\s+AI\s+", "", raw_tier, flags=re.IGNORECASE).strip()
+            if tier:
+                tier_str = f" {sec}{tier}{rst}"
+        ver_str = ""
+        if disp.get("showVersion", False) and data.get("version"):
+            ver_str = f" {dim}v{data.get('version')}{rst}"
+        line1_parts.append(f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{tier_str}{ver_str}")
+
+    if disp.get("showMode", True):
+        mode = str(data.get("cycle_mode") or "auto").strip()
+        m_colors = {"auto": warn, "plan": path_col, "accept-edits": ok}
+        m_col = m_colors.get(mode.lower(), lbl)
+        line1_parts.append(f"{m_col}{mode}{rst}")
+
+    if disp.get("showPath", True):
+        ws = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
+        cwd = str(ws.get("current_dir") or data.get("cwd") or os.getcwd())
+        vcs = data.get("vcs") if isinstance(data.get("vcs"), dict) else {}
+        vcs_type = str(vcs.get("type") or "")
+        levels = int(cfg.get("pathLevels") or 2)
+        git_badge = get_git_status(cwd, vcs_type, git_cfg, pal)
+        line1_parts.append(f"{path_col}{shorten_path(cwd, levels)}{rst}{git_badge}")
+
+    if disp.get("showDuration", False) and tx_info.get("duration_seconds") is not None:
+        line1_parts.append(f"{dim}⏱ {fmt_duration(tx_info['duration_seconds'], compact=True)}{rst}")
+
+    if disp.get("showCache", False) and tx_info.get("cache_hit_pct") is not None:
+        ch_pct = tx_info["cache_hit_pct"]
+        if ch_pct > 0:
+            line1_parts.append(f"{dim}{tr['cache']} {ch_pct:.0f}%{rst}")
+
+    if disp.get("showCost", False) and isinstance(data.get("cost"), dict):
+        usd = float(data["cost"].get("total_usd") or 0.0)
+        if usd > 0:
+            line1_parts.append(f"{dim}${usd:.2f}{rst}")
+
+    sandbox = data.get("sandbox") if isinstance(data.get("sandbox"), dict) else {}
+    if sandbox.get("enabled"):
+        line1_parts.append(f"{acc}sandbox{rst}")
+
+    if disp.get("showTasks", True):
+        task_count = int(data.get("task_count") or 0)
+        if task_count > 0:
+            t_word = tr["tasks"] if task_count != 1 else tr["task"]
+            line1_parts.append(f"{warn}⚙ {task_count} {t_word}{rst}")
+
+    if is_working:
+        line1_parts.append(f"{ok}● {agent_state}{rst}")
+
+    # --- Build Context segment ---
+    cw = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
+    win_size = float(cw.get("context_window_size") or 0)
+    if cw.get("used_percentage") is not None:
+        ctx_pct = float(cw["used_percentage"])
+    elif cw.get("remaining_percentage") is not None:
+        ctx_pct = 100.0 - float(cw["remaining_percentage"])
+    elif win_size > 0:
+        used_tok = float(cw.get("total_input_tokens") or 0) + float(cw.get("total_output_tokens") or 0)
+        ctx_pct = (used_tok / win_size) * 100.0
+    else:
+        ctx_pct = 0.0
+    ctx_pct = max(0.0, min(100.0, ctx_pct))
+
+    if ctx_pct < 70.0:
+        c_col = ok
+    elif ctx_pct <= 85.0:
+        c_col = warn
+    else:
+        c_col = crit
+
+    ctx_val_mode = str(disp.get("contextValue") or "auto").lower()
+    ctx_label = tr["ctx_long"] if (wide or ctx_val_mode == "both") else tr["ctx_short"]
+    approx_used = (ctx_pct / 100.0) * win_size if win_size > 0 else 0.0
+
+    if ctx_val_mode == "remaining":
+        rem_ctx = max(0.0, 100.0 - ctx_pct)
+        ctx_num = f"{c_col}{format_pct(rem_ctx)}{rst} {dim}{tr['left']}{rst}"
+    elif ctx_val_mode == "tokens" and win_size > 0:
+        ctx_num = f"{c_col}{fmt_tokens(approx_used)}/{fmt_tokens(win_size)}{rst}"
+    elif ctx_val_mode == "both" or (ctx_val_mode == "auto" and wide and win_size > 0):
+        tok_suffix = f" {dim}({fmt_tokens(approx_used)}/{fmt_tokens(win_size)}){rst}" if win_size > 0 else ""
+        ctx_num = f"{c_col}{format_pct(ctx_pct)}{rst}{tok_suffix}"
+    else:
+        ctx_num = f"{c_col}{format_pct(ctx_pct)}{rst}"
+
+    if disp.get("showContextBar", True):
+        cbar = make_bar(ctx_pct, c_col, pal, width=bar_width, style=bar_style)
+        ctx_seg = f"{lbl}{ctx_label}{rst} {cbar} {ctx_num}"
+    else:
+        ctx_seg = f"{lbl}{tr['ctx_short']}{rst} {ctx_num}"
+
+    # --- Build Quota segments ---
+    quota_segs: List[str] = []
+    if disp.get("showQuota", True):
+        q_mode = str(q_cfg.get("mode") or "remaining").lower()
+        win_filter = str(q_cfg.get("windows") or "both")
+        show_reset = bool(q_cfg.get("showReset", True))
+        show_pace = bool(q_cfg.get("showPaceWarning", True))
+        show_qbar = bool(disp.get("quotaBarEnabled", True))
+
+        buckets, show_prefix = select_quota_buckets(data.get("quota"), model_name, win_filter)
+        if not buckets:
+            empty_ch = BAR_CHARS.get(bar_style, BAR_CHARS["block"])[1]
+            if show_qbar:
+                quota_segs = [
+                    f"{lbl}{tr['5h']}{rst} {dim}{empty_ch * bar_width} --%{rst}",
+                    f"{lbl}{tr['7d']}{rst} {dim}{empty_ch * bar_width} --%{rst}",
+                ]
+            else:
+                quota_segs = [f"{lbl}{tr['5h']}{rst} {dim}--%{rst}", f"{lbl}{tr['7d']}{rst} {dim}--%{rst}"]
+        else:
+            max_b = 4 if win_filter == "all" else 3
+            for key, rem_pct, reset_sec in buckets[:max_b]:
+                q_lbl = bucket_label(key, lang, show_prefix)
+                if q_mode == "used":
+                    shown_pct = 100.0 - rem_pct
+                    q_col = ok if shown_pct < 70.0 else (warn if shown_pct <= 85.0 else crit)
+                    mode_tag = f" {dim}{tr['used']}{rst}" if wide else ""
+                    cap_flag = False
+                else:
+                    shown_pct = rem_pct
+                    q_col = ok if rem_pct > 30.0 else (warn if rem_pct > 15.0 else crit)
+                    mode_tag = f" {dim}{tr['left']}{rst}" if wide else ""
+                    cap_flag = True
+
+                # Optional pace warning when burning faster than window elapsed time
+                pace_icon = ""
+                if show_pace and reset_sec is not None:
+                    win_tot = window_total_seconds(key)
+                    if win_tot and 0 < reset_sec <= win_tot:
+                        elapsed_frac = 1.0 - (reset_sec / win_tot)
+                        used_frac = 1.0 - (rem_pct / 100.0)
+                        if used_frac > 0.25 and (used_frac - elapsed_frac) > 0.18:
+                            pace_icon = f"{warn}⚡{rst}"
+
+                pct_str = f"{q_col}{format_pct(shown_pct)}{rst}{pace_icon}{mode_tag}"
+                if show_qbar:
+                    qbar = make_bar(shown_pct, q_col, pal, width=bar_width, style=bar_style, cap_99=cap_flag)
+                    seg = f"{lbl}{q_lbl}{rst} {qbar} {pct_str}"
+                else:
+                    seg = f"{lbl}{q_lbl}{rst} {pct_str}"
+
+                if show_reset and reset_sec is not None and reset_sec > 0 and layout != "compact":
+                    dur = fmt_duration(reset_sec, compact=not wide)
+                    sp = " " if wide else ""
+                    seg += f" {dim}(↻{sp}{dur}){rst}"
+                quota_segs.append(seg)
+
+    # --- Compact single-line layout ---
+    if layout == "compact":
+        compact_parts = list(line1_parts)
+        compact_parts.append(ctx_seg)
+        if quota_segs:
+            compact_parts.append(dot_sep.join(quota_segs))
+        return sep.join(compact_parts) + "\n"
+
+    # --- Expanded / Auto multi-line layout ---
+    out_lines: List[str] = []
+    if line1_parts:
+        out_lines.append(sep.join(line1_parts))
+
+    line2_items = [ctx_seg] + quota_segs
+    combined_line2 = sep.join(line2_items)
+    if display_width(combined_line2) <= max(term_width - 2, 74) or not quota_segs:
+        out_lines.append(combined_line2)
+    else:
+        out_lines.append(ctx_seg)
+        out_lines.append(sep.join(quota_segs))
+
+    # --- Optional Line 3: Live Tools & Subagents (claude-hud style) ---
+    activity_parts: List[str] = []
+    if want_tools:
+        running = tx_info.get("running_tools") or []
+        if running:
+            run_txt = ", ".join(short_tool_name(r) for r in running[:2])
+            activity_parts.append(f"{warn}▸ {run_txt}{rst}")
+
+        t_counts = tx_info.get("tool_counts") or []
+        if t_counts:
+            max_tools = 4 if wide else 3
+            top_tools = t_counts[-max_tools:]
+            formatted_tools = [
+                f"{ok}✓{rst} {dim}{short_tool_name(name)}{rst}" + (f" {sec}×{cnt}{rst}" if cnt > 1 else "")
+                for name, cnt in top_tools
+            ]
+            extra = len(t_counts) - len(top_tools)
+            if extra > 0:
+                formatted_tools.append(f"{dim}+{extra}{rst}")
+            activity_parts.append(dot_sep.join(formatted_tools))
+
+    if disp.get("showAgents", True):
+        subs = tx_info.get("subagents") or []
+        if subs and (show_tools_cfg is True or is_working):
+            sub_names = [s["role"] for s in subs[-2:]]
+            activity_parts.append(f"{acc}🤖 {', '.join(sub_names)}{rst}")
+
+    if activity_parts:
+        out_lines.append(sep.join(activity_parts))
+
+    return "\n".join(out_lines) + "\n"

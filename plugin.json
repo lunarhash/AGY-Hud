@@ -1,0 +1,9 @@
+{
+  "name": "agy-hud",
+  "version": "1.0.0",
+  "description": "Real-time claude-hud style statusline Heads-Up Display for Google Antigravity CLI (agy) with 5h/7d quota bars, context meters, themes, and interactive TUI config.",
+  "author": "lunarhash",
+  "homepage": "https://github.com/lunarhash/AGY-Hud",
+  "repository": "https://github.com/lunarhash/AGY-Hud",
+  "logo": "assets/logo.svg"
+}
