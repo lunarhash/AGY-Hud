@@ -205,6 +205,17 @@ def cmd_doctor() -> int:
     else:
         print(f"  {warn_mark} 'agy-worker' not on current shell PATH (run 'agy-hud install')")
 
+    # 5b. Worker CLI backends check
+    be_status = []
+    for be_name, fallback in (
+        ("devin", "~/.local/bin/devin"),
+        ("codex", "/opt/homebrew/bin/codex"),
+        ("claude", "~/.local/bin/claude"),
+    ):
+        found = shutil.which(be_name) or (os.path.expanduser(fallback) if os.path.isfile(os.path.expanduser(fallback)) else None)
+        be_status.append(f"{be_name} {'✓' if found else '✗'}")
+    print(f"  {ok_mark} Worker backends: {' · '.join(be_status)}")
+
     # 6. Render latency benchmark
     t0 = time.perf_counter()
     _ = render_hud(SAMPLE_STATE, cfg)
@@ -334,7 +345,11 @@ def cmd_install() -> int:
             continue
         dst = os.path.join(local_bin_dir, link_name)
         try:
-            if os.path.abspath(src_path) != os.path.abspath(dst):
+            if os.name == "nt":
+                cmd_shim = os.path.join(local_bin_dir, f"{link_name}.cmd")
+                with open(cmd_shim, "w", encoding="utf-8") as cf:
+                    cf.write(f'@echo off\r\npython "{src_path}" %*\r\n')
+            elif os.path.abspath(src_path) != os.path.abspath(dst):
                 if os.path.islink(dst) or os.path.exists(dst):
                     os.unlink(dst)
                 os.symlink(src_path, dst)

@@ -46,6 +46,8 @@ def _pid_alive(pid: int) -> bool:
         return False
     except PermissionError:
         return True
+    except OSError:
+        return False
 
 
 def _char_width(ch: str) -> int:

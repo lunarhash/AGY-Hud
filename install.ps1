@@ -26,3 +26,5 @@ if ($LocalBin -and (Test-Path $LocalBin)) {
     }
     python (Join-Path $InstallDir "bin\agy-hud") install
 }
+Write-Host ""
+Write-Host "Tip: Ensure $HOME\.local\bin is in your User PATH to run 'agy-hud' and 'agy-worker' anywhere." -ForegroundColor Cyan

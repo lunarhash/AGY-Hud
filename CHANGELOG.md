@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.7.0 (2026-11-27)
+
+### Hardening & Cross-Platform Support
+- **Worker Backend Health Diagnostics (`agy-worker doctor` + `agy-hud doctor`)**: One-command inspection of local `devin` (binary, auth credentials, `sessions.db`), `codex`, and `claude` backends, active workers, offline replay disk usage, and active defaults.
+- **Deep `--prompt-file` Frontend & Deployment Guardrail**: Extended the CLI guardrail beyond `--task` titles to also scan the first 45 lines of `--prompt` / `--prompt-file` specs, preventing vague-title bypasses while continuing to allow pure backend, test suites, i18n JSON dictionaries, and typecheck fixes.
+- **Cross-Platform Windows Support**: Added Windows process-tree termination (`taskkill /F /T`), `CREATE_NEW_PROCESS_GROUP` isolation, `os.startfile` browser open, PowerShell live-tail watch, and `.cmd` shims in `~/.local/bin` via `agy-hud install` & `install.ps1`.
+
+---
+
 ## v1.6.2 (2026-11-27)
 
 ### Safeguards
