@@ -18,7 +18,7 @@ Use the `agy-worker` CLI (`~/.local/bin/agy-worker`, alias `devin-worker`) to of
   - Writing **1 reference sample file** before delegating repetitive siblings so style remains uniform.
   - Small edits (<50 lines or 1–2 files) — do these directly instead of paying dispatch overhead.
   - Final `git diff` review and integration checks.
-- **Delegate to `agy-worker` (default: Devin free `swe-2-1-high`, bypass mode)**:
+- **Delegate to `agy-worker` (default: Devin free `swe-2-1-max`, bypass mode)**:
   - Batch CRUD endpoints/services following an established schema + reference file.
   - Writing or expanding unit/integration test suites.
   - Large-scale mechanical refactors, codemods, i18n sweeps, data/migration scripts.
@@ -29,12 +29,12 @@ Use the `agy-worker` CLI (`~/.local/bin/agy-worker`, alias `devin-worker`) to of
 Always use `agy-worker` (never raw `devin`/`codex`/`claude`) so AGY-Hud displays live status, clickable terminal live-watch (`[围观]`), and free-model guardrails work automatically:
 
 ```bash
-# Default: Devin free swe-2-1-high (bypass startup enabled by default)
+# Default: Devin free swe-2-1-max (bypass startup enabled by default)
 agy-worker --task "批量生成 CRUD 接口" --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 
-# Stronger free Devin tiers
+# Faster / lighter free Devin tiers if requested
 agy-worker --task "批量修类型报错" --model swe-2-1-xhigh --cwd "<repo>" --prompt-file /tmp/worker-spec.md
-agy-worker --task "大规模重构" --model swe-2-1-max --cwd "<repo>" --prompt-file /tmp/worker-spec.md
+agy-worker --task "简单脚本任务" --model swe-2-1-high --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 
 # Local Codex CLI or Claude Code CLI
 agy-worker --task "Codex 后端实现" --backend codex --cwd "<repo>" --prompt-file /tmp/worker-spec.md

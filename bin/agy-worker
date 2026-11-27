@@ -43,7 +43,7 @@ LOG_DIR = "/tmp/agy-workers"
 DEFAULT_USER_CONFIG: Dict[str, Any] = {
     "enabled": True,
     "defaultBackend": "devin",
-    "defaultModel": "swe-2-1-high",
+    "defaultModel": "swe-2-1-max",
     "bypass": True,
     "freeOnlyOnDevin": True,
     "autoWatchPopup": False,
@@ -249,7 +249,7 @@ def _resolve_backend_and_model(
 
     if raw_backend == "devin":
         if not raw_model:
-            raw_model = str(cfg.get("defaultModel") or "swe-2-1-high")
+            raw_model = str(cfg.get("defaultModel") or "swe-2-1-max")
     elif raw_backend == "codex":
         raw_model = raw_model or "default"
     elif raw_backend == "claude":
