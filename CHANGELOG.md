@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.0 (2026-11-27)
+
+### UX & Live-Watch Upgrade
+- **Chat-Style Live Monitor (`http://127.0.0.1:<port>`)**: Redesigned the worker live-watch page into a full real-time conversation view (Main Agent Spec bubble → Devin collapsible `💭 思考过程` thinking block + paired `⚙ Tool Call` input/output cards + Markdown reply stream, preserving expand/collapse state across refreshes).
+- **No Auto Terminal Popup Warning**: Opening `http://127.0.0.1:<port>` now opens the web monitor quietly without auto-launching iTerm/Terminal `.command` popups; click `[弹出终端]` only when you want a native terminal window.
+- **Built-in Live File Diff Viewer (`/diff?file=...`) & One-Click Undo Copy**: Click any changed file in the sidebar to inspect its syntax-colored red/green `git diff` right inside the monitor, or copy the `agy-worker undo <job_id>` rollback command with one click.
+
+---
+
 ## v1.4.0 (2026-11-27)
 
 ### New Features

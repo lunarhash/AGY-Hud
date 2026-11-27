@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.4.0")
+        self.assertEqual(__version__, "1.5.0")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)

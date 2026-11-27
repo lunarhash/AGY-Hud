@@ -31,6 +31,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -352,6 +353,7 @@ def _probe_devin_live(
                 (sid,),
             ).fetchall()
             tool_events: List[Dict[str, str]] = []
+            tc_titles: Dict[str, str] = {}
             for tc_id, tc_json in tc_rows:
                 title = ""
                 kind = "tool"
@@ -364,6 +366,7 @@ def _probe_devin_live(
                         pass
                 if not title:
                     title = str(tc_id).split(":", 1)[0]
+                tc_titles[str(tc_id)] = title
                 tool_events.append({"id": str(tc_id), "kind": kind, "title": title})
 
             # Assistant turns & exact token telemetry
@@ -378,10 +381,130 @@ def _probe_devin_live(
             out_tok = sum(max(1, int(r[2] or 0) // 4) for r in node_rows)
             latest_node_ts = max((float(r[3] or 0) for r in node_rows), default=0.0)
 
+            # Full chat conversation stream (user / assistant / tool), deduplicated by message_id
+            msg_rows = cur.execute(
+                "SELECT node_id, chat_message, created_at FROM message_nodes "
+                "WHERE session_id = ? AND json_extract(chat_message, '$.role') IN ('user', 'assistant', 'tool') "
+                "ORDER BY node_id ASC",
+                (sid,),
+            ).fetchall()
+
+            dedup_order: List[str] = []
+            dedup_map: Dict[str, Tuple[Dict[str, Any], float]] = {}
+            tool_outputs: Dict[str, str] = {}
+            for nid, raw_msg, m_ts in msg_rows:
+                try:
+                    m_obj = json.loads(raw_msg)
+                except Exception:
+                    continue
+                role = str(m_obj.get("role") or "")
+                mid = str(m_obj.get("message_id") or f"node-{nid}")
+                ts_val = float(m_ts or 0)
+                if role == "tool":
+                    tc_id = str(m_obj.get("tool_call_id") or "")
+                    content_str = m_obj.get("content")
+                    if not isinstance(content_str, str):
+                        content_str = json.dumps(content_str, ensure_ascii=False)
+                    if tc_id:
+                        tool_outputs[tc_id] = content_str[:6000]
+                    continue
+                if mid not in dedup_map:
+                    dedup_order.append(mid)
+                dedup_map[mid] = (m_obj, ts_val)
+
+            messages: List[Dict[str, Any]] = []
+            for mid in dedup_order:
+                m_obj, ts_val = dedup_map[mid]
+                role = str(m_obj.get("role") or "")
+                ts_fmt = time.strftime("%H:%M:%S", time.localtime(ts_val)) if ts_val > 0 else ""
+                raw_content = m_obj.get("content")
+                if isinstance(raw_content, list):
+                    parts = []
+                    for part in raw_content:
+                        if isinstance(part, dict) and part.get("text"):
+                            parts.append(str(part["text"]))
+                        elif isinstance(part, str):
+                            parts.append(part)
+                    content_text = "\n".join(parts)
+                elif isinstance(raw_content, str):
+                    content_text = raw_content
+                else:
+                    content_text = ""
+
+                # Convert Devin <ref_file file="/path/to/foo.ts" /> tags to clean inline code
+                content_text = re.sub(
+                    r'<ref_file\s+file="([^"]+)"\s*/?>',
+                    lambda m: f"`{os.path.basename(m.group(1))}`",
+                    content_text,
+                )
+
+                if role == "user":
+                    if content_text.strip():
+                        messages.append(
+                            {
+                                "id": mid,
+                                "role": "user",
+                                "ts": ts_fmt,
+                                "content": content_text[:16000],
+                            }
+                        )
+                elif role == "assistant":
+                    thinking_obj = m_obj.get("thinking")
+                    thinking_text = ""
+                    if isinstance(thinking_obj, dict):
+                        thinking_text = str(thinking_obj.get("thinking") or "").strip()
+                    elif isinstance(thinking_obj, str):
+                        thinking_text = thinking_obj.strip()
+
+                    tools_list: List[Dict[str, str]] = []
+                    for tc in m_obj.get("tool_calls") or []:
+                        if not isinstance(tc, dict):
+                            continue
+                        tc_id = str(tc.get("id") or "")
+                        tc_name = str(tc.get("name") or "tool")
+                        tc_args = tc.get("arguments")
+                        if isinstance(tc_args, dict):
+                            if "command" in tc_args and isinstance(tc_args["command"], str):
+                                input_preview = tc_args["command"]
+                            else:
+                                input_preview = json.dumps(tc_args, ensure_ascii=False, indent=2)
+                        else:
+                            input_preview = str(tc_args or "")
+                        title = tc_titles.get(tc_id) or tc_name
+                        if title == tc_name and isinstance(tc_args, dict):
+                            if tc_args.get("command"):
+                                title = str(tc_args["command"]).splitlines()[0][:64]
+                            elif tc_args.get("path") or tc_args.get("file_path"):
+                                title = os.path.basename(str(tc_args.get("path") or tc_args.get("file_path")))
+                            elif tc_args.get("skill"):
+                                title = f"skill: {tc_args['skill']}"
+                        tools_list.append(
+                            {
+                                "id": tc_id or f"{mid}-tc-{len(tools_list)}",
+                                "name": tc_name,
+                                "title": title,
+                                "input": input_preview[:4000],
+                                "output": tool_outputs.get(tc_id, ""),
+                            }
+                        )
+
+                    if content_text.strip() or thinking_text or tools_list:
+                        messages.append(
+                            {
+                                "id": mid,
+                                "role": "assistant",
+                                "ts": ts_fmt,
+                                "thinking": thinking_text[:6000],
+                                "content": content_text[:16000],
+                                "tools": tools_list,
+                            }
+                        )
+
             return {
                 "session_id": sid,
                 "last_activity_at": max(last_activity_at, latest_node_ts),
                 "tool_events": tool_events,
+                "messages": messages,
                 "turns": len(node_rows),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
@@ -536,9 +659,11 @@ def _start_watch_server(
     live_ctx: Dict[str, Any],
     kill_callback: Any,
 ) -> Tuple[Optional[ThreadingHTTPServer], str]:
-    """Localhost HTTP live-watch dashboard with live timeline, git files, heartbeat & kill button."""
+    """Chat-style localhost live monitor with thinking/tool cards, file diff viewer & zero auto-pop."""
     last_pop = [0.0]
     pop_lock = threading.Lock()
+    work_cwd = str(state_ref.get("cwd") or "")
+    job_id_str = str(state_ref.get("id") or "")
 
     def _trigger_pop() -> bool:
         now = time.time()
@@ -551,82 +676,271 @@ def _start_watch_server(
         except Exception:
             return False
 
+    def _get_file_diff(rel_path: str) -> str:
+        rel_clean = rel_path.strip()
+        if not rel_clean or not work_cwd:
+            return ""
+        if len(rel_clean) > 3 and rel_clean[2] == " " and rel_clean[0] in " MADRCU?!":
+            rel_clean = rel_clean[3:].strip()
+        if " -> " in rel_clean:
+            rel_clean = rel_clean.split(" -> ", 1)[1].strip()
+        abs_p = os.path.abspath(os.path.join(work_cwd, rel_clean))
+        if not abs_p.startswith(os.path.abspath(work_cwd) + os.sep):
+            return "(blocked: path outside workspace)"
+        try:
+            res = subprocess.run(
+                ["git", "diff", "--", rel_clean],
+                cwd=work_cwd,
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and res.stdout.strip():
+                return res.stdout[:65536]
+        except Exception:
+            pass
+        if os.path.isfile(abs_p):
+            try:
+                with open(abs_p, "r", encoding="utf-8", errors="replace") as fh:
+                    lines = fh.read(48000).splitlines()
+                return "\n".join(f"+ {ln}" for ln in lines[:400])
+            except OSError:
+                pass
+        return "(no diff available)"
+
     esc_title = html_lib.escape(f"{backend.upper()} [{model}] · {task_label}")
-    esc_cwd = html_lib.escape(str(state_ref.get("cwd") or ""))
+    esc_cwd = html_lib.escape(work_cwd)
+    esc_undo = html_lib.escape(f"agy-worker undo {job_id_str}")
 
     page_html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>AGY Worker · {esc_title}</title>
 <style>
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; background:#0b0e14; color:#e6edf3; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }}
-  header {{ position:sticky; top:0; z-index:10; background:#141923; border-bottom:1px solid #262e3d; padding:10px 16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }}
-  .title {{ color:#58a6ff; font-weight:600; }}
-  .meta {{ color:#8b949e; font-size:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }}
-  .pill {{ padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#1f2937; color:#e6edf3; }}
-  .pill.run {{ background:#1d3b2a; color:#4ade80; }}
-  .pill.warn {{ background:#3d2f12; color:#fbbf24; }}
-  .pill.err {{ background:#3d161b; color:#f87171; }}
-  .actions {{ display:flex; gap:8px; }}
-  button {{ background:#1f2633; color:#e6edf3; border:1px solid #303a4d; border-radius:6px; padding:5px 11px; cursor:pointer; font:12px inherit; }}
-  button:hover {{ background:#2a3345; }}
-  button.kill {{ background:#3d161b; border-color:#7f1d1d; color:#fca5a5; }}
-  button.kill:hover {{ background:#5c1d24; }}
-  .grid {{ display:grid; grid-template-columns: 1.3fr 0.7fr; gap:12px; padding:12px 16px; }}
-  @media (max-width: 900px) {{ .grid {{ grid-template-columns: 1fr; }} }}
-  .card {{ background:#111620; border:1px solid #222a38; border-radius:8px; overflow:hidden; }}
-  .card h3 {{ margin:0; padding:8px 12px; font-size:12px; color:#94a3b8; background:#161c28; border-bottom:1px solid #222a38; display:flex; justify-content:space-between; }}
-  .steps {{ padding:10px 12px; max-height:38vh; overflow:auto; }}
-  .step {{ padding:4px 0; border-bottom:1px dashed #1e2636; display:flex; gap:8px; }}
-  .step:last-child {{ border-bottom:none; }}
-  .ts {{ color:#64748b; flex-shrink:0; }}
-  .kind {{ color:#c084fc; flex-shrink:0; min-width:54px; }}
-  .files {{ padding:10px 12px; max-height:38vh; overflow:auto; color:#7dd3fc; }}
-  .log-wrap {{ padding:0 16px 16px; }}
-  pre {{ margin:0; padding:12px; background:#0d1117; border:1px solid #222a38; border-radius:8px; white-space:pre-wrap; word-break:break-word; max-height:42vh; overflow:auto; }}
+  :root {{
+    --bg: #0b0d12; --surface: #12161f; --surface2: #171c28; --border: #232a38;
+    --text: #e6edf3; --muted: #8b949e; --accent: #38bdf8; --purple: #c084fc;
+    --green: #4ade80; --amber: #fbbf24; --red: #f87171;
+  }}
+  body {{ margin:0; background:var(--bg); color:var(--text); font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; height:100vh; display:flex; flex-direction:column; }}
+  code, pre {{ font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,monospace; }}
+  header {{ background:var(--surface); border-bottom:1px solid var(--border); padding:10px 18px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; flex-shrink:0; }}
+  .title-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; }}
+  .title {{ color:var(--accent); font-weight:600; font-size:14px; }}
+  .meta {{ color:var(--muted); font-size:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:2px; font-family:ui-monospace,Menlo,monospace; }}
+  .pill {{ padding:2px 9px; border-radius:999px; font-size:11px; font-weight:600; background:#1f2937; color:var(--text); }}
+  .pill.run {{ background:#163324; color:var(--green); }}
+  .pill.warn {{ background:#3b2d10; color:var(--amber); }}
+  .pill.err {{ background:#3b161b; color:var(--red); }}
+  .actions {{ display:flex; gap:8px; align-items:center; }}
+  button {{ background:#1c2331; color:var(--text); border:1px solid #2e384d; border-radius:7px; padding:5px 11px; cursor:pointer; font-size:12px; transition:background .15s; }}
+  button:hover {{ background:#273145; }}
+  button:disabled {{ opacity:.45; cursor:not-allowed; }}
+  button.kill {{ background:#38161c; border-color:#7f1d1d; color:#fca5a5; }}
+  button.kill:hover:not(:disabled) {{ background:#521c25; }}
+  .layout {{ flex:1; min-height:0; display:grid; grid-template-columns: 1fr 320px; }}
+  @media (max-width: 960px) {{ .layout {{ grid-template-columns: 1fr; }} .sidebar {{ display:none; }} }}
+  .chat-pane {{ overflow-y:auto; padding:18px 22px 28px; display:flex; flex-direction:column; gap:16px; }}
+  .msg {{ display:flex; flex-direction:column; max-width:920px; width:100%; margin:0 auto; }}
+  .msg.user {{ align-items:flex-end; }}
+  .msg.assistant {{ align-items:flex-start; }}
+  .msg-head {{ font-size:11px; color:var(--muted); margin-bottom:4px; display:flex; gap:8px; align-items:center; }}
+  .bubble {{ border-radius:12px; padding:12px 16px; border:1px solid var(--border); max-width:100%; width:100%; }}
+  .msg.user .bubble {{ background:#142033; border-color:#23395b; max-width:86%; width:auto; }}
+  .msg.assistant .bubble {{ background:var(--surface); border-color:var(--border); }}
+  .bubble p {{ margin:0 0 8px; }}
+  .bubble p:last-child {{ margin-bottom:0; }}
+  .bubble ul {{ margin:4px 0 8px 20px; padding:0; }}
+  .bubble code {{ background:#1d2433; padding:1px 5px; border-radius:4px; font-size:12.5px; color:#93c5fd; }}
+  .bubble pre {{ background:#0a0d13; border:1px solid #1f2636; border-radius:8px; padding:10px 12px; overflow:auto; font-size:12px; margin:8px 0; }}
+  .bubble pre code {{ background:none; padding:0; color:#e6edf3; }}
+  details.block {{ margin:6px 0; border:1px solid #222a3a; border-radius:8px; background:#0e121b; overflow:hidden; }}
+  details.block summary {{ cursor:pointer; padding:7px 11px; font-size:12px; color:#94a3b8; display:flex; align-items:center; gap:8px; user-select:none; list-style:none; }}
+  details.block summary::-webkit-details-marker {{ display:none; }}
+  details.block summary:hover {{ background:#161c2a; color:var(--text); }}
+  details.block.think summary {{ color:#a78bfa; }}
+  details.block .body {{ padding:9px 12px; border-top:1px solid #1e2534; font-size:12px; white-space:pre-wrap; word-break:break-word; max-height:360px; overflow:auto; color:#cbd5e1; font-family:ui-monospace,Menlo,monospace; }}
+  .tool-tag {{ background:#1e293b; color:var(--accent); padding:1px 6px; border-radius:4px; font-family:ui-monospace,Menlo,monospace; font-size:11px; }}
+  .tool-sec-lbl {{ color:var(--muted); font-size:11px; margin:6px 0 3px; text-transform:uppercase; letter-spacing:.04em; }}
+  .typing {{ max-width:920px; width:100%; margin:0 auto; display:flex; align-items:center; gap:9px; color:var(--muted); font-size:12.5px; padding:8px 12px; border-radius:10px; background:#111622; border:1px dashed #243044; }}
+  .dot {{ width:8px; height:8px; border-radius:50%; background:var(--green); animation:pulse 1.3s infinite; }}
+  @keyframes pulse {{ 0%,100% {{ opacity:1; transform:scale(1); }} 50% {{ opacity:.35; transform:scale(.85); }} }}
+  .sidebar {{ border-left:1px solid var(--border); background:var(--surface); display:flex; flex-direction:column; min-height:0; }}
+  .tabs {{ display:flex; border-bottom:1px solid var(--border); }}
+  .tab {{ flex:1; padding:9px; text-align:center; font-size:12px; color:var(--muted); cursor:pointer; border-bottom:2px solid transparent; }}
+  .tab.active {{ color:var(--accent); border-bottom-color:var(--accent); font-weight:600; }}
+  .side-body {{ flex:1; overflow:auto; padding:10px 12px; font-family:ui-monospace,Menlo,monospace; font-size:12px; }}
+  .file-row {{ padding:6px 8px; border-radius:6px; cursor:pointer; display:flex; gap:8px; align-items:center; color:#bae6fd; }}
+  .file-row:hover {{ background:#1b2333; }}
+  .file-st {{ font-weight:700; min-width:18px; color:var(--amber); }}
+  .raw-log {{ white-space:pre-wrap; word-break:break-word; color:#94a3b8; margin:0; }}
+  .modal-bg {{ position:fixed; inset:0; background:rgba(0,0,0,.68); display:none; align-items:center; justify-content:center; padding:24px; z-index:50; }}
+  .modal-bg.open {{ display:flex; }}
+  .modal {{ background:var(--surface); border:1px solid var(--border); border-radius:12px; width:min(960px,95vw); max-height:85vh; display:flex; flex-direction:column; overflow:hidden; }}
+  .modal-h {{ padding:10px 14px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; align-items:center; font-family:ui-monospace,Menlo,monospace; font-size:12.5px; }}
+  .modal-b {{ overflow:auto; padding:12px 14px; background:#0a0d13; font-family:ui-monospace,Menlo,monospace; font-size:12px; line-height:1.5; }}
+  .d-add {{ color:#4ade80; background:rgba(74,222,128,.08); }}
+  .d-del {{ color:#f87171; background:rgba(248,113,113,.08); }}
+  .d-hunk {{ color:#38bdf8; }}
 </style></head><body>
 <header>
   <div>
-    <div class="title">⚙ {esc_title}</div>
-    <div class="meta">
+    <div class="title-row">
+      <span class="title" id="hdrTitle">⚙ {esc_title}</span>
       <span id="st" class="pill run">running</span>
-      <span id="dur">0s</span>
+    </div>
+    <div class="meta">
+      <span id="dur">耗时 0s</span>
       <span id="hb">活跃 0s 前</span>
-      <span id="tok">0 tok</span>
-      <span style="color:#64748b">{esc_cwd}</span>
+      <span id="tok">统计中</span>
+      <span>{esc_cwd}</span>
     </div>
   </div>
   <div class="actions">
-    <button onclick="fetch('/pop')">弹出终端</button>
+    <button onclick="copyUndo()" title="复制一键撤销命令">复制回滚命令</button>
+    <button onclick="fetch('/pop')" title="在本地终端中 tail -f 查看">弹出终端</button>
     <button class="kill" id="killBtn" onclick="killJob()">终止任务</button>
   </div>
 </header>
-<div class="grid">
-  <div class="card">
-    <h3><span>实时执行步骤 (Live Steps)</span><span id="stepCount">0</span></h3>
-    <div id="steps" class="steps"><span style="color:#64748b">等待模型首次动作...</span></div>
+<div class="layout">
+  <div id="chatPane" class="chat-pane">
+    <div id="chatList" style="display:flex;flex-direction:column;gap:16px;"></div>
+    <div id="typing" class="typing"><span class="dot"></span><span id="typingTxt">Worker 正在启动并分析任务...</span></div>
   </div>
-  <div class="card">
-    <h3><span>改动文件 (git status)</span><span id="fileCount">0</span></h3>
-    <div id="files" class="files"><span style="color:#64748b">暂无文件变更</span></div>
-  </div>
+  <aside class="sidebar">
+    <div class="tabs">
+      <div id="tabFiles" class="tab active" onclick="switchTab('files')">改动文件 (<span id="fileCount">0</span>)</div>
+      <div id="tabLog" class="tab" onclick="switchTab('log')">原始日志</div>
+    </div>
+    <div id="sideFiles" class="side-body"><div style="color:var(--muted)">暂无文件变更</div></div>
+    <div id="sideLog" class="side-body" style="display:none"><pre id="rawLog" class="raw-log">Loading...</pre></div>
+  </aside>
 </div>
-<div class="log-wrap">
-  <div class="card">
-    <h3><span>实时日志流</span><span id="act" style="color:#38bdf8"></span></h3>
-    <pre id="out">Loading...</pre>
+<div id="diffModal" class="modal-bg" onclick="if(event.target===this)closeDiff()">
+  <div class="modal">
+    <div class="modal-h"><span id="diffTitle">Diff</span><button onclick="closeDiff()">关闭</button></div>
+    <div id="diffBody" class="modal-b"></div>
   </div>
 </div>
 <script>
+const openKeys = new Set();
+let curTab = 'files';
+let lastFingerprint = '';
+let lastStatus = 'running';
+
+function esc(s) {{ return String(s || '').replace(/[&<>]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c])); }}
+function copyUndo() {{
+  navigator.clipboard?.writeText('{esc_undo}');
+  alert('已复制回滚命令：\\n{esc_undo}');
+}}
+function switchTab(t) {{
+  curTab = t;
+  document.getElementById('tabFiles').className = 'tab' + (t==='files'?' active':'');
+  document.getElementById('tabLog').className = 'tab' + (t==='log'?' active':'');
+  document.getElementById('sideFiles').style.display = t==='files' ? '' : 'none';
+  document.getElementById('sideLog').style.display = t==='log' ? '' : 'none';
+}}
 async function killJob() {{
   if (!confirm('确认强制终止该 Worker 及其所有子进程？')) return;
   document.getElementById('killBtn').disabled = true;
   await fetch('/kill', {{ method: 'POST' }});
 }}
-function esc(s) {{ return String(s).replace(/[&<>]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c])); }}
+async function openDiff(fileLine) {{
+  document.getElementById('diffTitle').textContent = fileLine;
+  document.getElementById('diffBody').textContent = 'Loading diff...';
+  document.getElementById('diffModal').classList.add('open');
+  try {{
+    const r = await fetch('/diff?file=' + encodeURIComponent(fileLine));
+    const d = await r.json();
+    const html = (d.diff || '(empty)').split('\\n').map(ln => {{
+      const cls = ln.startsWith('+') && !ln.startsWith('+++') ? 'd-add' : (ln.startsWith('-') && !ln.startsWith('---') ? 'd-del' : (ln.startsWith('@@') ? 'd-hunk' : ''));
+      return `<div class="${{cls}}">${{esc(ln)}}</div>`;
+    }}).join('');
+    document.getElementById('diffBody').innerHTML = html;
+  }} catch (e) {{
+    document.getElementById('diffBody').textContent = '无法读取 Diff（任务可能已退出）';
+  }}
+}}
+function closeDiff() {{ document.getElementById('diffModal').classList.remove('open'); }}
+
+function renderMd(text) {{
+  if (!text) return '';
+  const blocks = text.split(/```/);
+  return blocks.map((blk, i) => {{
+    if (i % 2 === 1) {{
+      const lines = blk.split('\\n');
+      const code = lines.length > 1 && /^[a-zA-Z0-9_-]+$/.test(lines[0].trim()) ? lines.slice(1).join('\\n') : blk;
+      return `<pre><code>${{esc(code)}}</code></pre>`;
+    }}
+    let h = esc(blk);
+    h = h.replace(/`([^`\\n]+)`/g, '<code>$1</code>');
+    h = h.replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<strong>$1</strong>');
+    return h.split('\\n\\n').map(p => {{
+      const trimmed = p.trim();
+      if (!trimmed) return '';
+      if (/^[-*] /.test(trimmed)) {{
+        const lis = trimmed.split('\\n').map(l => `<li>${{l.replace(/^[-*]\\s+/, '')}}</li>`).join('');
+        return `<ul>${{lis}}</ul>`;
+      }}
+      return `<p>${{trimmed.replace(/\\n/g, '<br>')}}</p>`;
+    }}).join('');
+  }}).join('');
+}}
+
+function rememberDetails() {{
+  document.querySelectorAll('details[data-k]').forEach(el => {{
+    if (el.open) openKeys.add(el.dataset.k); else openKeys.delete(el.dataset.k);
+  }});
+}}
+
+function renderMessages(msgs, backendLabel) {{
+  rememberDetails();
+  const fp = JSON.stringify(msgs);
+  if (fp === lastFingerprint) return;
+  lastFingerprint = fp;
+  const pane = document.getElementById('chatPane');
+  const atBottom = (pane.scrollTop + pane.clientHeight) >= (pane.scrollHeight - 60);
+
+  const html = msgs.map((m) => {{
+    if (m.role === 'user') {{
+      const lines = (m.content || '').split('\\n');
+      const k = 'u-' + m.id;
+      if (lines.length > 12) {{
+        const preview = lines.slice(0, 6).join('\\n');
+        const isOpen = openKeys.has(k) ? ' open' : '';
+        return `<div class="msg user"><div class="msg-head"><span>主模型派单 (Spec)</span><span>${{esc(m.ts)}}</span></div><div class="bubble">${{renderMd(preview)}}<details class="block" data-k="${{k}}"${{isOpen}}><summary>展开完整派单内容（共 ${{lines.length}} 行）</summary><div class="body">${{esc(m.content)}}</div></details></div></div>`;
+      }}
+      return `<div class="msg user"><div class="msg-head"><span>主模型派单 (Spec)</span><span>${{esc(m.ts)}}</span></div><div class="bubble">${{renderMd(m.content)}}</div></div>`;
+    }}
+    let inner = '';
+    if (m.thinking) {{
+      const tk = 'th-' + m.id;
+      const isOpen = openKeys.has(tk) ? ' open' : '';
+      inner += `<details class="block think" data-k="${{tk}}"${{isOpen}}><summary>💭 思考过程（${{m.thinking.length}} 字）</summary><div class="body">${{esc(m.thinking)}}</div></details>`;
+    }}
+    if (m.tools && m.tools.length) {{
+      inner += m.tools.map((tc) => {{
+        const ck = 'tc-' + tc.id;
+        const isOpen = openKeys.has(ck) ? ' open' : '';
+        const outSec = tc.output ? `<div class="tool-sec-lbl">Output</div><div>${{esc(tc.output)}}</div>` : `<div class="tool-sec-lbl" style="color:var(--amber)">执行中 / 无输出</div>`;
+        return `<details class="block" data-k="${{ck}}"${{isOpen}}><summary><span class="tool-tag">${{esc(tc.name)}}</span><span>${{esc(tc.title)}}</span></summary><div class="body"><div class="tool-sec-lbl">Input</div><div>${{esc(tc.input)}}</div>${{outSec}}</div></details>`;
+      }}).join('');
+    }}
+    if (m.content) {{
+      inner += `<div style="margin-top:${{inner ? '8px' : '0'}}">${{renderMd(m.content)}}</div>`;
+    }}
+    return `<div class="msg assistant"><div class="msg-head"><span>⚙ ${{esc(backendLabel)}}</span><span>${{esc(m.ts)}}</span></div><div class="bubble">${{inner || '<span style="color:var(--muted)">...</span>'}}</div></div>`;
+  }}).join('');
+
+  document.getElementById('chatList').innerHTML = html;
+  if (atBottom) pane.scrollTop = pane.scrollHeight;
+}}
+
 async function tick() {{
   try {{
     const r = await fetch('/events');
     const d = await r.json();
+    lastStatus = d.status;
+    document.getElementById('hdrTitle').textContent = `⚙ ${{d.backend.toUpperCase()}} [${{d.model}}] · ${{d.task}}`;
     const stEl = document.getElementById('st');
     stEl.textContent = d.status + (d.kill_reason ? ' (' + d.kill_reason + ')' : '');
     stEl.className = 'pill ' + (d.status === 'running' ? (d.idle_seconds >= 60 ? 'warn' : 'run') : (d.status === 'done' ? 'run' : 'err'));
@@ -635,31 +949,39 @@ async function tick() {{
     hbEl.textContent = d.idle_seconds >= 60 ? ('⚠ 停滞 ' + d.idle_str) : ('活跃 ' + d.idle_str + ' 前');
     hbEl.style.color = d.idle_seconds >= 60 ? '#fbbf24' : '#4ade80';
     document.getElementById('tok').textContent = d.tokens_str ? (d.tokens_str + ' tok · ' + d.turns + ' 轮') : '计费统计中';
-    document.getElementById('act').textContent = d.current_action || '';
 
-    const stepsEl = document.getElementById('steps');
-    document.getElementById('stepCount').textContent = d.steps.length;
-    if (d.steps.length) {{
-      stepsEl.innerHTML = d.steps.map(s => `<div class="step"><span class="ts">${{esc(s.ts)}}</span><span class="kind">${{esc(s.kind)}}</span><span>${{esc(s.title)}}</span></div>`).join('');
-      stepsEl.scrollTop = stepsEl.scrollHeight;
-    }}
+    renderMessages(d.messages || [], `${{d.backend.toUpperCase()}} [${{d.model}}]`);
 
-    const filesEl = document.getElementById('files');
-    document.getElementById('fileCount').textContent = d.files.length;
-    filesEl.innerHTML = d.files.length ? d.files.map(f => `<div>${{esc(f)}}</div>`).join('') : '<span style="color:#64748b">暂无文件变更</span>';
-
-    const pre = document.getElementById('out');
-    const atBottom = (pre.scrollTop + pre.clientHeight) >= (pre.scrollHeight - 30);
-    pre.textContent = d.log || '(等待输出...)';
-    if (atBottom) pre.scrollTop = pre.scrollHeight;
-
+    const typing = document.getElementById('typing');
     if (d.status === 'running') {{
-      setTimeout(tick, 600);
+      typing.style.display = 'flex';
+      document.getElementById('typingTxt').textContent = d.current_action ? (`正在执行：${{d.current_action}}`) : '正在思考 / 等待下一步工具调用...';
     }} else {{
+      typing.style.display = 'none';
       document.getElementById('killBtn').disabled = true;
     }}
+
+    document.getElementById('fileCount').textContent = d.files.length;
+    document.getElementById('sideFiles').innerHTML = d.files.length
+      ? d.files.map(f => {{
+          const st = f.slice(0,2).trim() || 'M';
+          const name = f.length > 3 ? f.slice(3) : f;
+          return `<div class="file-row" onclick="openDiff(${{JSON.stringify(f)}})"><span class="file-st">${{esc(st)}}</span><span>${{esc(name)}}</span></div>`;
+        }}).join('')
+      : '<div style="color:var(--muted)">暂无文件变更</div>';
+
+    document.getElementById('rawLog').textContent = d.log || '(等待输出...)';
+
+    if (d.status === 'running') {{
+      setTimeout(tick, 700);
+    }}
   }} catch (e) {{
-    document.getElementById('st').textContent = 'finished';
+    const stEl = document.getElementById('st');
+    if (lastStatus === 'running') {{
+      stEl.textContent = '已完成（连接已关闭）';
+      stEl.className = 'pill run';
+    }}
+    document.getElementById('typing').style.display = 'none';
     document.getElementById('killBtn').disabled = true;
   }}
 }}
@@ -686,10 +1008,22 @@ tick();
             self.end_headers()
 
         def do_GET(self) -> None:
-            path = self.path.split("?", 1)[0]
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
+                return
+            if path == "/diff":
+                qs = parse_qs(parsed.query)
+                target_file = (qs.get("file") or [""])[0]
+                diff_txt = _get_file_diff(target_file)
+                payload = json.dumps({"file": target_file, "diff": diff_txt}, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
                 return
             if path in ("/events", "/log"):
                 try:
@@ -705,6 +1039,9 @@ tick();
                 live_tok = int(state_ref.get("live_tokens") or state_ref.get("tokens_saved") or 0)
                 payload = json.dumps(
                     {
+                        "backend": state_ref.get("backend", backend),
+                        "model": state_ref.get("model", model),
+                        "task": state_ref.get("task", task_label),
                         "status": state_ref.get("status", "running"),
                         "kill_reason": state_ref.get("kill_reason", ""),
                         "elapsed": _fmt_elapsed(dur),
@@ -713,8 +1050,9 @@ tick();
                         "current_action": state_ref.get("current_action", ""),
                         "tokens_str": _fmt_tokens(live_tok) if live_tok > 0 else "",
                         "turns": int(live_ctx.get("turns") or 0),
+                        "messages": list(live_ctx.get("messages") or [])[-60:],
                         "steps": list(live_ctx.get("steps") or [])[-80:],
-                        "files": list(live_ctx.get("files") or [])[:50],
+                        "files": list(live_ctx.get("files") or [])[:60],
                         "log": txt[-65536:],
                         "text": txt[-65536:],
                     },
@@ -732,9 +1070,7 @@ tick();
                 self.end_headers()
                 return
 
-            sec_purpose = (self.headers.get("Sec-Purpose") or self.headers.get("Purpose") or "").lower()
-            if "prefetch" not in sec_purpose and "nopop=1" not in self.path:
-                _trigger_pop()
+            # Quietly open web UI ONLY — never auto-pop a terminal warning dialog
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -1396,7 +1732,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         "changed_files": 0,
         "tokens_saved": 0,
     }
+    initial_prompt_text = args.prompt or ""
+    if not initial_prompt_text and args.prompt_file:
+        try:
+            with open(args.prompt_file, "r", encoding="utf-8", errors="replace") as pfh:
+                initial_prompt_text = pfh.read(16000)
+        except OSError:
+            pass
+    seed_messages: List[Dict[str, Any]] = []
+    if initial_prompt_text.strip():
+        seed_messages.append(
+            {
+                "id": "seed-user",
+                "role": "user",
+                "ts": time.strftime("%H:%M:%S", time.localtime(started_at)),
+                "content": initial_prompt_text,
+            }
+        )
+
     live_ctx: Dict[str, Any] = {
+        "messages": list(seed_messages),
         "steps": [],
         "files": [],
         "turns": 0,
@@ -1545,6 +1900,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                             tot_tok = int(probe.get("total_tokens") or 0)
                             state["live_tokens"] = tot_tok
                             live_ctx["turns"] = turns
+                            if probe.get("messages"):
+                                live_ctx["messages"] = probe["messages"]
                             if turns > seen_turns:
                                 seen_turns = turns
                                 ts_str = time.strftime("%H:%M:%S")
@@ -1612,6 +1969,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                             ts_str = time.strftime("%H:%M:%S")
                             live_ctx["steps"].append({"ts": ts_str, "kind": cur_be, "title": clean[:120]})
                             state["current_action"] = clean[:44]
+                            live_ctx["messages"] = list(seed_messages) + [
+                                {
+                                    "id": f"stream-{attempt_idx}",
+                                    "role": "assistant",
+                                    "ts": ts_str,
+                                    "thinking": "",
+                                    "content": "\n".join(collected_lines[-120:]),
+                                    "tools": [],
+                                }
+                            ]
                 exit_code = child.wait()
             except Exception as exc:
                 exit_code = 1
