@@ -359,6 +359,19 @@ class TestAGYHud(unittest.TestCase):
             self.assertIn("(-9.4M)", line1)
             self.assertLessEqual(display_width(line1), 76)
 
+    def test_resolve_transcript_from_conversation_id(self) -> None:
+        from agy_hud.transcript import resolve_transcript_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tx = os.path.join(tmp, ".system_generated", "logs", "transcript.jsonl")
+            os.makedirs(os.path.dirname(tx), exist_ok=True)
+            with open(tx, "w", encoding="utf-8") as fh:
+                fh.write('{"type":"USER_INPUT","created_at":"2026-11-27T10:00:00Z"}\n')
+            # Directory transcript_path resolves to nested transcript.jsonl
+            self.assertEqual(resolve_transcript_path({"transcript_path": tmp}), tx)
+            # camelCase transcriptPath works
+            self.assertEqual(resolve_transcript_path({"transcriptPath": tx}), tx)
+
 
 if __name__ == "__main__":
     unittest.main()

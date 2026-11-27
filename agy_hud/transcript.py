@@ -53,6 +53,43 @@ def _compute_duration(start_iso: str | None) -> float | None:
         return None
 
 
+def resolve_transcript_path(data: Dict[str, Any], conversation_id: str = "") -> str | None:
+    """Resolve transcript.jsonl from payload fields or standard Antigravity brain directories."""
+    raw_candidates: List[str] = []
+    for k in ("transcript_path", "transcriptPath"):
+        v = data.get(k)
+        if isinstance(v, str) and v.strip():
+            raw_candidates.append(os.path.expanduser(v.strip()))
+    sess = data.get("session")
+    if isinstance(sess, dict):
+        for k in ("transcript_path", "transcriptPath"):
+            v = sess.get(k)
+            if isinstance(v, str) and v.strip():
+                raw_candidates.append(os.path.expanduser(v.strip()))
+
+    for cand in raw_candidates:
+        if os.path.isfile(cand):
+            return cand
+        if os.path.isdir(cand):
+            for sub in (".system_generated/logs/transcript.jsonl", "transcript.jsonl"):
+                p = os.path.join(cand, sub)
+                if os.path.isfile(p):
+                    return p
+
+    cid = (conversation_id or "").strip()
+    if cid:
+        for base in (
+            os.path.expanduser("~/.gemini/antigravity-cli/brain"),
+            os.path.expanduser("~/.gemini/antigravity/brain"),
+            os.path.expanduser("~/.gemini/antigravity-ide/brain"),
+        ):
+            for sub in (".system_generated/logs/transcript.jsonl", "transcript.jsonl"):
+                p = os.path.join(base, cid, sub)
+                if os.path.isfile(p):
+                    return p
+    return None
+
+
 def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
     empty: Dict[str, Any] = {
         "duration_seconds": None,

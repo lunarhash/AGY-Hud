@@ -18,7 +18,7 @@ from .devin_info import (
     get_session_worker_savings,
 )
 from .git_info import get_git_status
-from .transcript import parse_transcript
+from .transcript import parse_transcript, resolve_transcript_path
 from .updater import check_for_update_cached
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
@@ -556,8 +556,9 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         or disp.get("showCache", False)
         or disp.get("showTurns", False)
     )
+    tx_path = resolve_transcript_path(data, hud_conv_id) if need_transcript else None
     tx_info = (
-        parse_transcript(data.get("transcript_path"))
+        parse_transcript(tx_path)
         if need_transcript
         else {
             "duration_seconds": None,
@@ -619,22 +620,27 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         path_git_badge = git_badge
         line1_parts.append(f"{path_col}{shorten_path(cwd, path_levels_used)}{rst}{git_badge}")
 
+    telemetry_parts: List[str] = []
     if disp.get("showTurns", False) and tx_info.get("turn_count", 0) > 0:
         t_cnt = int(tx_info["turn_count"])
-        line1_parts.append(f"{dim}💬 {t_cnt}{rst}")
+        telemetry_parts.append(f"{dim}💬 {t_cnt}{rst}")
 
     if disp.get("showDuration", False) and tx_info.get("duration_seconds") is not None:
-        line1_parts.append(f"{dim}⏱ {fmt_duration(tx_info['duration_seconds'], compact=True)}{rst}")
+        telemetry_parts.append(f"{dim}⏱ {fmt_duration(tx_info['duration_seconds'], compact=True)}{rst}")
 
     if disp.get("showCache", False) and tx_info.get("cache_hit_pct") is not None:
         ch_pct = tx_info["cache_hit_pct"]
         if ch_pct > 0:
-            line1_parts.append(f"{dim}{tr['cache']} {ch_pct:.0f}%{rst}")
+            telemetry_parts.append(f"{dim}{tr['cache']} {ch_pct:.0f}%{rst}")
 
     if disp.get("showCost", False) and isinstance(data.get("cost"), dict):
         usd = float(data["cost"].get("total_usd") or 0.0)
         if usd > 0:
-            line1_parts.append(f"{dim}${usd:.2f}{rst}")
+            telemetry_parts.append(f"{dim}${usd:.2f}{rst}")
+
+    # In compact mode keep telemetry inline on Line 1; in multi-line mode place beside Context when split
+    if layout == "compact":
+        line1_parts.extend(telemetry_parts)
 
     sandbox = data.get("sandbox") if isinstance(data.get("sandbox"), dict) else {}
     if sandbox.get("enabled"):
@@ -846,9 +852,30 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     line2_items = [ctx_seg] + quota_segs
     combined_line2 = sep.join(line2_items)
     if display_width(combined_line2) <= max(term_width - 2, 74) or not quota_segs:
-        out_lines.append(combined_line2)
+        if telemetry_parts:
+            with_tel = sep.join(line2_items + telemetry_parts)
+            if display_width(with_tel) <= max(term_width - 2, 74):
+                out_lines.append(with_tel)
+            else:
+                out_lines.append(combined_line2)
+                out_lines.append(sep.join(telemetry_parts))
+        else:
+            out_lines.append(combined_line2)
     else:
-        out_lines.append(ctx_seg)
+        if telemetry_parts:
+            ctx_with_tel = sep.join([ctx_seg] + telemetry_parts)
+            if display_width(ctx_with_tel) <= max(term_width - 2, 74):
+                out_lines.append(ctx_with_tel)
+            else:
+                # Fit as many telemetry items beside Context as width allows
+                fitted = [ctx_seg]
+                for tp in telemetry_parts:
+                    cand = sep.join(fitted + [tp])
+                    if display_width(cand) <= max(term_width - 2, 74):
+                        fitted.append(tp)
+                out_lines.append(sep.join(fitted))
+        else:
+            out_lines.append(ctx_seg)
         out_lines.append(sep.join(quota_segs))
 
     # --- Optional Line 3: Live Tools (with active targets) & Subagents ---

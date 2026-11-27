@@ -23,16 +23,26 @@ BRAIN_CONV_RE = re.compile(r"[/\\]brain[/\\]([0-9a-fA-F-]{8,})[/\\]")
 
 
 def extract_conversation_id(data: Dict[str, Any]) -> str:
-    """Extract the current Antigravity conversation/session ID from statusLine payload."""
+    """Extract the current Antigravity conversation/session ID from statusLine payload or env."""
     for key in ("conversation_id", "conversationId", "session_id", "sessionId"):
         val = data.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
-    tp = data.get("transcript_path")
-    if isinstance(tp, str) and tp:
-        m = BRAIN_CONV_RE.search(tp)
-        if m:
-            return m.group(1)
+    sess = data.get("session")
+    if isinstance(sess, dict):
+        for key in ("id", "conversation_id", "session_id"):
+            val = sess.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+    for tp_key in ("transcript_path", "transcriptPath"):
+        tp = data.get(tp_key)
+        if isinstance(tp, str) and tp:
+            m = BRAIN_CONV_RE.search(tp)
+            if m:
+                return m.group(1)
+    env_cid = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    if env_cid:
+        return env_cid
     return ""
 
 
