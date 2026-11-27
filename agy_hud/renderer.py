@@ -8,7 +8,7 @@ import unicodedata
 from typing import Any, Dict, List, Tuple
 
 from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES
-from .devin_info import format_devin_compact_badge, format_devin_line, get_devin_workers
+from .devin_info import extract_conversation_id, format_devin_compact_badge, format_devin_line, get_devin_workers
 from .git_info import get_git_status
 from .transcript import parse_transcript
 
@@ -712,7 +712,15 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                     seg += f" {dim}(↻{sp}{dur}){rst}"
                 quota_segs.append(seg)
 
-    devin_workers = get_devin_workers(CACHE_DIR) if disp.get("showDevin", True) else []
+    ws_obj = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
+    hud_cwd = str(ws_obj.get("current_dir") or data.get("cwd") or "")
+    hud_conv_id = extract_conversation_id(data)
+    worker_scope = str(disp.get("workerScope") or "session")
+    devin_workers = (
+        get_devin_workers(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
+        if disp.get("showDevin", True)
+        else []
+    )
 
     # --- Compact single-line layout ---
     if layout == "compact":

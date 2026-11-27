@@ -1,13 +1,13 @@
-"""Live AGY Worker (Devin / Codex / Claude) status reader & OSC-8 clickable HUD formatter."""
+"""Live AGY Worker (Devin / Codex / Claude) status reader & clickable HUD formatter."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import time
 import unicodedata
 from typing import Any, Dict, List
-from urllib.parse import quote
 
 SPINNER_FRAMES = ("◐", "◓", "◑", "◒")
 DONE_TTL_SECONDS = 15.0
@@ -17,6 +17,22 @@ BACKEND_LABELS = {
     "codex": "Codex",
     "claude": "Claude",
 }
+
+BRAIN_CONV_RE = re.compile(r"[/\\]brain[/\\]([0-9a-fA-F-]{8,})[/\\]")
+
+
+def extract_conversation_id(data: Dict[str, Any]) -> str:
+    """Extract the current Antigravity conversation/session ID from statusLine payload."""
+    for key in ("conversation_id", "conversationId", "session_id", "sessionId"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    tp = data.get("transcript_path")
+    if isinstance(tp, str) and tp:
+        m = BRAIN_CONV_RE.search(tp)
+        if m:
+            return m.group(1)
+    return ""
 
 
 def _pid_alive(pid: int) -> bool:
@@ -62,23 +78,32 @@ def _fmt_elapsed(seconds: float) -> str:
     return f"{h}h{m:02d}m"
 
 
-def _osc8_link(path: str, label: str) -> str:
-    """Wrap label in an OSC 8 terminal hyperlink (Cmd+Click in Ghostty/iTerm2/Warp/Terminal)."""
-    if not path:
-        return label
-    url = "file://" + quote(os.path.abspath(path))
-    return f"\x1b]8;;{url}\x07{label}\x1b]8;;\x07"
+def _same_or_child_dir(worker_cwd: str, hud_cwd: str) -> bool:
+    if not worker_cwd or not hud_cwd:
+        return True
+    try:
+        w_abs = os.path.realpath(worker_cwd)
+        h_abs = os.path.realpath(hud_cwd)
+        return w_abs == h_abs or w_abs.startswith(h_abs + os.sep)
+    except Exception:
+        return worker_cwd == hud_cwd
 
 
-def get_devin_workers(cache_dir: str) -> List[Dict[str, Any]]:
+def get_devin_workers(
+    cache_dir: str,
+    conversation_id: str = "",
+    cwd: str = "",
+    scope: str = "session",
+) -> List[Dict[str, Any]]:
     """Return active running and recently finished (<=15s) AGY workers.
 
-    Reads both `agy-workers/` and legacy `devin-workers/` inside cache_dir.
-    Auto-prunes dead PIDs and expired finished entries. Fast no-op (<0.2ms)
-    when no workers are active.
+    By default (`scope="session"`), isolates workers to the current Antigravity
+    conversation ID so workers launched in other sessions never bleed into this
+    HUD. Set `display.workerScope = "all"` to monitor all sessions globally.
     """
     now = time.time()
     active: List[Dict[str, Any]] = []
+    scope_mode = (scope or "session").strip().lower()
 
     for sub in ("agy-workers", "devin-workers"):
         workers_dir = os.path.join(cache_dir, sub)
@@ -123,14 +148,26 @@ def get_devin_workers(cache_dir: str) -> List[Dict[str, Any]]:
                     continue
                 elapsed = max(0.0, fin_ts - started_at)
 
-            watch_cmd = str(data.get("watch_cmd") or "")
-            if watch_cmd and not os.path.isfile(watch_cmd):
-                watch_cmd = ""
+            # Session isolation filter
+            w_conv = str(data.get("conversation_id") or "").strip()
+            w_cwd = str(data.get("cwd") or "").strip()
+            if scope_mode != "all":
+                if conversation_id:
+                    if w_conv:
+                        if w_conv != conversation_id:
+                            continue
+                    elif cwd and w_cwd and not _same_or_child_dir(w_cwd, cwd):
+                        continue
+                elif scope_mode == "workspace" and cwd and w_cwd:
+                    if not _same_or_child_dir(w_cwd, cwd):
+                        continue
 
+            watch_url = str(data.get("watch_url") or "").strip() if status == "running" else ""
             backend = str(data.get("backend") or "devin").lower()
             active.append(
                 {
                     "id": str(data.get("id") or entry.name),
+                    "conversation_id": w_conv,
                     "backend": backend,
                     "model": str(data.get("model") or "swe-2.1"),
                     "task": str(data.get("task") or "task"),
@@ -139,7 +176,7 @@ def get_devin_workers(cache_dir: str) -> List[Dict[str, Any]]:
                     "started_at": started_at,
                     "exit_code": data.get("exit_code"),
                     "changed_files": int(data.get("changed_files") or 0),
-                    "watch_cmd": watch_cmd,
+                    "watch_url": watch_url,
                 }
             )
 
@@ -148,7 +185,7 @@ def get_devin_workers(cache_dir: str) -> List[Dict[str, Any]]:
 
 
 def format_devin_compact_badge(workers: List[Dict[str, Any]], pal: Dict[str, str]) -> str:
-    """Short badge for compact single-line HUD layout (clickable if watch_cmd exists)."""
+    """Short badge for compact single-line HUD layout."""
     if not workers:
         return ""
     rst = pal["reset"]
@@ -159,21 +196,17 @@ def format_devin_compact_badge(workers: List[Dict[str, Any]], pal: Dict[str, str
 
     backends = {w.get("backend", "devin") for w in workers}
     label = BACKEND_LABELS.get(next(iter(backends)), "Worker") if len(backends) == 1 else "Worker"
-    first_watch = workers[0].get("watch_cmd", "")
 
     running = [w for w in workers if w["status"] == "running"]
     if running:
         spin = SPINNER_FRAMES[int(time.time() * 3) % len(SPINNER_FRAMES)]
         suffix = f" ×{len(running)}" if len(running) > 1 else ""
-        badge = f"{acc}⚙ {label}{rst} {warn}{spin}{suffix}{rst}"
-        return _osc8_link(first_watch, badge) if first_watch else badge
+        return f"{acc}⚙ {label}{rst} {warn}{spin}{suffix}{rst}"
 
     failed = [w for w in workers if w["status"] == "failed"]
     if failed:
-        badge = f"{acc}⚙ {label}{rst} {crit}✗{rst}"
-    else:
-        badge = f"{acc}⚙ {label}{rst} {ok}✓{rst}"
-    return _osc8_link(first_watch, badge) if first_watch else badge
+        return f"{acc}⚙ {label}{rst} {crit}✗{rst}"
+    return f"{acc}⚙ {label}{rst} {ok}✓{rst}"
 
 
 def format_devin_line(
@@ -181,7 +214,7 @@ def format_devin_line(
     pal: Dict[str, str],
     term_width: int = 100,
 ) -> str:
-    """Render a dedicated, theme-matched worker status line with OSC-8 clickable [围观] links."""
+    """Render a dedicated, theme-matched worker status line with plain clickable URLs."""
     if not workers:
         return ""
 
@@ -206,8 +239,10 @@ def format_devin_line(
         be, mdl = next(iter(pairs))
         be_label = BACKEND_LABELS.get(be, be.capitalize())
         count_tag = f" {sec}×{len(workers)}{rst}" if len(workers) > 1 else ""
-        model_seg = f" {acc}[{rst}{sec}{mdl}{rst}{count_tag}{acc}]{rst}" if mdl != "default" else (
-            f" {acc}[{rst}{sec}×{len(workers)}{rst}{acc}]{rst}" if len(workers) > 1 else ""
+        model_seg = (
+            f" {acc}[{rst}{sec}{mdl}{rst}{count_tag}{acc}]{rst}"
+            if mdl != "default"
+            else (f" {acc}[{rst}{sec}×{len(workers)}{rst}{acc}]{rst}" if len(workers) > 1 else "")
         )
         header = f"{acc}⚙{rst} {bold}{lbl}{be_label}{rst}{model_seg}"
     elif single_backend:
@@ -220,8 +255,10 @@ def format_devin_line(
     shown = workers[:3]
     extra = len(workers) - len(shown)
 
-    avail = max(term_width - 38, 34)
-    per_task_cols = max(10, min(30, (avail // max(1, len(shown))) - 14))
+    has_url = any(w.get("watch_url") for w in shown)
+    url_budget = 24 if (has_url and len(shown) == 1) else (16 if has_url else 0)
+    avail = max(term_width - 34 - url_budget, 24)
+    per_task_cols = max(10, min(28, (avail // max(1, len(shown))) - 8))
 
     items: List[str] = []
     for w in shown:
@@ -254,15 +291,9 @@ def format_devin_line(
                 meta_parts.append(f"exit {ec}")
 
         meta = f"{dim}({' · '.join(meta_parts)}){rst}"
-        watch_cmd = w.get("watch_cmd", "")
-        if watch_cmd:
-            title_part = _osc8_link(watch_cmd, f"{text_col}{title}{rst}")
-            watch_badge = " " + _osc8_link(watch_cmd, f"{acc}[围观]{rst}")
-        else:
-            title_part = f"{text_col}{title}{rst}"
-            watch_badge = ""
-
-        items.append(f"{icon} {title_part} {meta}{watch_badge}")
+        watch_url = w.get("watch_url", "")
+        url_part = f" {acc}{watch_url}{rst}" if watch_url else ""
+        items.append(f"{icon} {text_col}{title}{rst} {meta}{url_part}")
 
     if extra > 0:
         items.append(f"{dim}+{extra}{rst}")

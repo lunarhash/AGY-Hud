@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.1 (2026-11-27)
+
+### Fixes & Improvements
+- **Per-Session Worker Isolation (`display.workerScope = "session"`)**: Workers launched in Session A now record `ANTIGRAVITY_CONVERSATION_ID` and only display inside Session A's AGY-Hud (matched against `transcript_path` / `conversation_id`). Opt in to global multi-session monitoring anytime via `agy-hud set display.workerScope all`.
+- **Universal Click-to-Watch Localhost URL (`http://127.0.0.1:<port>`)**: Replaced OSC-8 `[围观]` links (which Apple Terminal and `agy`'s TUI strip) with an ephemeral in-process localhost HTTP bridge. Cmd+Click (or Cmd+Double-Click in Apple Terminal) on the URL in ANY terminal immediately pops open the native watch terminal (`tail -f`) AND streams live logs in a dark web viewer.
+- **Default Devin Model Upgraded to `swe-2-1-max`**: Free flagship SWE-2.1 Max is now the default worker model.
+
+---
+
 ## v1.2.0 (2026-11-27)
 
 ### New Features

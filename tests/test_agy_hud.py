@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.2.0")
+        self.assertEqual(__version__, "1.2.1")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -129,8 +129,9 @@ class TestAGYHud(unittest.TestCase):
         cfg = set_by_dotted_key(cfg, "quota.mode", "used")
         self.assertEqual(cfg["quota"]["mode"], "used")
 
-    def test_worker_hud_line_and_osc8_hyperlink(self) -> None:
-        from agy_hud.devin_info import format_devin_line
+    def test_worker_hud_line_and_session_isolation(self) -> None:
+        import time
+        from agy_hud.devin_info import extract_conversation_id, format_devin_line, get_devin_workers
 
         pal = THEMES["default"]
         workers = [
@@ -143,16 +144,47 @@ class TestAGYHud(unittest.TestCase):
                 "elapsed": 42.0,
                 "changed_files": 0,
                 "exit_code": None,
-                "watch_cmd": "/tmp/agy-workers/watch-t1.command",
+                "watch_url": "http://127.0.0.1:54321",
             }
         ]
         line = format_devin_line(workers, pal, term_width=100)
-        self.assertIn("\x1b]8;;file://", line)
         plain = strip_ansi(line)
         self.assertIn("Devin [swe-2-1-max]", plain)
         self.assertIn("批量重构 API 层", plain)
-        self.assertIn("[围观]", plain)
+        self.assertIn("http://127.0.0.1:54321", plain)
         self.assertEqual(display_width(line), display_width(plain))
+
+        # Verify conversation_id extraction from transcript_path
+        conv_a = "11111111-2222-3333-4444-555555555555"
+        conv_b = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        self.assertEqual(
+            extract_conversation_id({"transcript_path": f"/Users/demo/.gemini/antigravity-cli/brain/{conv_a}/.system_generated/logs/transcript.jsonl"}),
+            conv_a,
+        )
+
+        # Verify session isolation: conv_a worker must NOT appear in conv_b HUD
+        with tempfile.TemporaryDirectory() as tmp_cache:
+            wdir = os.path.join(tmp_cache, "agy-workers")
+            os.makedirs(wdir, exist_ok=True)
+            with open(os.path.join(wdir, "job1.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "id": "job1",
+                        "pid": os.getpid(),
+                        "conversation_id": conv_a,
+                        "backend": "devin",
+                        "model": "swe-2-1-max",
+                        "task": "会话A任务",
+                        "cwd": "/tmp/proj-a",
+                        "status": "running",
+                        "started_at": time.time() - 5,
+                        "watch_url": "http://127.0.0.1:55555",
+                    },
+                    fh,
+                )
+            self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_a, scope="session")), 1)
+            self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="session")), 0)
+            self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="all")), 1)
 
 
 if __name__ == "__main__":
