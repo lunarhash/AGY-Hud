@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.5.1-38bdf8?style=flat-square" alt="Version v1.5.1" />
+  <img src="https://img.shields.io/badge/version-v1.6.0-38bdf8?style=flat-square" alt="Version v1.6.0" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -66,7 +66,7 @@ Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h1
 ⚙ Devin [swe-2-1-max] ◓ 批量重构 API 层 · Edit routes.ts (35s) http://127.0.0.1:54321
 ```
 
-> **常用指令**：`agy-worker session set solo|auto|heavy`（单会话切换全权/默认/重度省流）· `agy-worker ps` · `agy-worker kill <id|all>` · `agy-worker stats` · `agy-worker watch`（内置 180s 卡死自动强杀 + 独立进程组防孤儿进程）。
+> **常用指令**：`agy-worker session set solo|auto|heavy`（单会话切全权/默认/重度省流）· `agy-worker hub`（多任务单入口总控台）· `agy-worker open [id|latest]`（离线对话回放）· `agy-worker undo`（一键回滚）· `agy-worker ps` · `agy-worker kill <id|all>` · `agy-worker stats`。
 
 ---
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.6.0 (2026-11-27)
+
+### New Features
+- **Static Offline Chat Replay HTML (`agy-worker open` & `agy-worker history`)**: Every finished worker job automatically saves a self-contained single-file HTML replay (including full conversation stream, thinking blocks, paired tool inputs/outputs, and embedded red/green `git diff` snapshots — keeping the latest 50 replays). Reopen any past job anytime via `agy-worker open [job_id|latest]`.
+- **Single-Entry Multi-Worker Hub (`agy-worker hub` / `dashboard`) & Parallel Peer Switcher**:
+  - Launch `agy-worker hub` for a unified web control center listing all live parallel workers, offline replay history, and cumulative saved tokens in a single browser tab.
+  - When 2+ workers run in parallel, every live worker monitor also displays an automatic top pill bar to jump between parallel workers in one click.
+
+---
+
 ## v1.5.1 (2026-11-27)
 
 ### Fixes

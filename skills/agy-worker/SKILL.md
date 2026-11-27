@@ -27,6 +27,8 @@ description: >-
 - **List active workers (with PGID, live action & idle time)**: `agy-worker ps`
 - **Force-kill a hung worker (entire process group)**: `agy-worker kill <job_id | all>`
 - **Pop open live watch terminal**: `agy-worker watch` (or click the `http://127.0.0.1:<port>` dashboard link in AGY-Hud)
+- **Open offline chat replay anytime**: `agy-worker open [job_id|latest]` · list history: `agy-worker history`
+- **Multi-worker unified Hub (switch parallel workers & replays in one tab)**: `agy-worker hub` (alias `dashboard`)
 - **One-command rollback of last worker job**: `agy-worker undo [job_id|latest] [--dry-run]`
 - **View session / global saved tokens**: `agy-worker stats` / `agy-worker stats --all`
 
