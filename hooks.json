@@ -1,0 +1,11 @@
+{
+  "agy-worker-auto-router": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./hooks/auto_router.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

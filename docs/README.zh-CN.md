@@ -218,10 +218,12 @@ agy-worker --task "批量生成后端 CRUD 与单测" --cwd "<repo>" --prompt-fi
   --allow-paths "backend/**,tests/**" --deny-paths "frontend/**,*.css" \
   --verify "go test ./..." --verify-retries 1 --worktree
 
-# 单会话模式切换（按 conversation_id 隔离，/compact 不丢，不改全局默认）
-agy-worker session set solo                    # 🔒 全权：当前会话 100% 主模型做
+# 单会话模式切换（按 conversation_id 隔离，/compact 不丢，不改全局默认，下一条消息立即生效）
+agy-worker session set solo                    # 🔒 全权：当前会话 100% 主模型做（自动静默路由钩子）
 agy-worker session set heavy                   # 🔥 W:省流：重度省流模式
 agy-worker session set auto --backend codex    # 📌 W:codex：当前会话锁 Codex（支持实时 JSONL 流）
+agy-worker session nudge off                   # 仅关闭当前会话的自动派单提醒钩子（0 Token 零打扰）
+agy-worker session nudge on                    # 重新开启当前会话的自动派单提醒钩子
 agy-worker session reset                       # 恢复默认 auto（状态栏显示 ⚙ W:0%）
 
 # 多任务总控台、离线回放、worktree、回滚与清理

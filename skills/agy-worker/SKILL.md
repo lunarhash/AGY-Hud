@@ -20,6 +20,8 @@ description: >-
   `agy-worker session set auto --backend codex`
   `agy-worker session set auto --backend claude`
   `agy-worker session set auto --model swe-2-1-xhigh`
+- **Toggle per-session auto-router nudge (takes effect immediately, 0 tokens when off)**:
+  `agy-worker session nudge off` / `agy-worker session nudge on`
 - **Inspect current session mode**: `agy-worker session show`
 
 ## Quality Gates, Isolation & Live Monitoring

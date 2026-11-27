@@ -276,5 +276,98 @@ class TestVerifyAndWorktreeAndRetention(unittest.TestCase):
             self.assertEqual(stdin_txt2, "hello")
 
 
+class TestAutoRouterHook(unittest.TestCase):
+    def test_auto_router_triggers_and_respects_switches(self) -> None:
+        from hooks.auto_router import evaluate_hook
+
+        tmp = tempfile.mkdtemp(prefix="agy-hook-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        cfg_path = os.path.join(tmp, "agy-worker.json")
+        sm_dir = os.path.join(tmp, "session-modes")
+        os.makedirs(sm_dir)
+
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"enabled": True, "autoNudge": True}, fh)
+
+        # 1. Backend EDM module -> triggers on invocationNum == 0
+        out = evaluate_hook(
+            {
+                "conversationId": "conv-a",
+                "invocationNum": 0,
+                "lastUserInput": "后台增加一个邮件EDM的功能模块，支持群发和退订，全面开始",
+            },
+            worker_cfg_path=cfg_path,
+            session_modes_dir=sm_dir,
+        )
+        self.assertIn("injectSteps", out)
+        self.assertIn("agy-worker", out["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+        # 2. Tool loop (invocationNum > 0) -> silent (0 tokens)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-a", "invocationNum": 2, "lastUserInput": "后台增加一个邮件EDM模块"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 3. Pure frontend UI polish -> silent (0 tokens)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-a", "invocationNum": 0, "lastUserInput": "首页背景用纯白色，手机端样式和对齐优化一下"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 4. Pure read-only Q&A -> silent (0 tokens)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-a", "invocationNum": 0, "lastUserInput": "看看最近后台有没有新用户注册吗"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 5. Per-session solo mode -> silent (0 tokens)
+        with open(os.path.join(sm_dir, "conv-solo.json"), "w", encoding="utf-8") as fh:
+            json.dump({"mode": "solo", "auto_nudge": True}, fh)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-solo", "invocationNum": 0, "lastUserInput": "补全全部后端 CRUD 接口与单元测试"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 6. Per-session nudge off (while still in auto mode) -> silent (0 tokens)
+        with open(os.path.join(sm_dir, "conv-quiet.json"), "w", encoding="utf-8") as fh:
+            json.dump({"mode": "auto", "auto_nudge": False}, fh)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-quiet", "invocationNum": 0, "lastUserInput": "补全全部后端 CRUD 接口与单元测试"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 7. Global autoNudge=false -> silent (0 tokens)
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"enabled": True, "autoNudge": False}, fh)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-a", "invocationNum": 0, "lastUserInput": "补全全部后端 CRUD 接口与单元测试"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

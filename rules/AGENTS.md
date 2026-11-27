@@ -20,6 +20,7 @@ Unless the user **explicitly** commands *"let Devin/Codex/Claude write this fron
   - **"恢复默认" / "开启 worker" / `/agy-worker on`**: Run `agy-worker session set auto`.
   - **"重度省流" / "尽量丢给 worker"**: Run `agy-worker session set heavy` (AGY-Hud shows `🔥 W:heavy`) — offload all non-UI backend, test, migration, and mechanical code (still **NEVER** frontend UI/styling).
   - **"这个会话只用 codex / claude / swe-2-1-xhigh"**: Run `agy-worker session set auto --backend codex` (or `--model swe-2-1-xhigh`) so AGY-Hud shows `📌 W:...` and all subsequent worker calls in this session use that backend/model.
+  - **"这个会话关闭自动派单提醒" / "开启自动派单提醒"**: Run `agy-worker session nudge off` or `agy-worker session nudge on` (toggles the per-session `PreInvocation` auto-router hook immediately without mutating global config; `solo` mode also automatically silences it).
 
 ## AUTO-DISPATCH TRIGGER — WHEN YOU MUST DELEGATE (Default: Devin Free `swe-2-1-max`)
 

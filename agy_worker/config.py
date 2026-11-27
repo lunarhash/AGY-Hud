@@ -40,6 +40,7 @@ DEFAULT_USER_CONFIG: Dict[str, Any] = {
     "terminal": "auto",
     "idleTimeout": 180,
     "maxTimeout": 1800,
+    "autoNudge": True,
     "defaultDenyPaths": [],
     "maxReplays": 50,
     "maxSnapshots": 30,
@@ -199,7 +200,7 @@ def list_worker_files() -> List[str]:
 # ---------------------------------------------------------------------------
 
 def load_session_mode(conv_id: str) -> Dict[str, Any]:
-    default = {"mode": "auto", "backend": "", "model": "", "updated_at": 0.0}
+    default = {"mode": "auto", "backend": "", "model": "", "auto_nudge": True, "updated_at": 0.0}
     if not conv_id:
         return default
     p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
@@ -217,14 +218,23 @@ def load_session_mode(conv_id: str) -> Dict[str, Any]:
     return default
 
 
-def save_session_mode(conv_id: str, mode: str, backend: str = "", model: str = "") -> str:
+def save_session_mode(
+    conv_id: str,
+    mode: str,
+    backend: str = "",
+    model: str = "",
+    auto_nudge: Optional[bool] = None,
+) -> str:
     os.makedirs(SESSION_MODES_DIR, exist_ok=True)
     p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
+    existing = load_session_mode(conv_id)
+    nudge_val = bool(existing.get("auto_nudge", True)) if auto_nudge is None else bool(auto_nudge)
     payload = {
         "conversation_id": conv_id,
         "mode": mode,
         "backend": backend,
         "model": model,
+        "auto_nudge": nudge_val,
         "updated_at": time.time(),
     }
     atomic_write_json(p, payload)

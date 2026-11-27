@@ -220,10 +220,12 @@ agy-worker --task "Backend CRUD + tests" --cwd "<repo>" --prompt-file /tmp/spec.
   --verify "go test ./..." --verify-retries 1 --worktree
 
 # Per-session modes (isolated by conversation_id, survives /compact, never mutates global config)
-agy-worker session set solo                    # 🔒 Solo: 100% main model for this chat
+agy-worker session set solo                    # 🔒 Solo: 100% main model (also silences auto-router)
 agy-worker session set heavy                   # 🔥 W:heavy: aggressive token saving
 agy-worker session set auto --backend codex    # 📌 W:codex: pin Codex (live JSONL stream)
-agy-worker session reset                       # Back to default auto
+agy-worker session nudge off                   # Silence PreInvocation auto-router for this chat only
+agy-worker session nudge on                    # Re-enable PreInvocation auto-router for this chat
+agy-worker session reset                       # Back to default auto (auto-nudge=on)
 
 # Multi-worker Hub, offline replays, worktrees, rollback & stats
 agy-worker hub                                 # Single-entry web hub (live workers + replays)

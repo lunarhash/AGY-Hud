@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.8.1 (2026-11-27)
+
+### Smart `PreInvocation` Auto-Router Hook & Per-Session Switches
+- **Zero-Noise `PreInvocation` Auto-Router (`hooks.json` + `hooks/auto_router.py`)**: Automatically injects a compact (~65-token) delegation reminder at the start of backend/test/migration/i18n/full-stack-module turns (`invocationNum == 0` only), preventing rule attenuation in long 30–80+ turn conversations while keeping **0-token silence** on pure frontend UI polish, Q&A, and tool loops (zero prompt-cache invalidation).
+- **Per-Session & Global Instant Toggle**:
+  - `agy-worker session set solo` automatically silences both worker dispatch and auto-nudge for that session.
+  - `agy-worker session nudge off|on` (or `--no-nudge`) independently toggles the auto-router for the current session only — takes effect immediately on the next message without restarting.
+  - `agy-worker config set autoNudge false|true` controls the global default.
+
+---
+
 ## v1.8.0 (2026-11-27)
 
 ### Quality Gates, Streaming Parity, Parallel Isolation & Modular Architecture

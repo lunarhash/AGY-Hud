@@ -49,10 +49,12 @@ from .runner import dispatch_worker
 
 def cmd_session(raw_args: List[str]) -> int:
     parser = argparse.ArgumentParser(prog="agy-worker session")
-    parser.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset"])
-    parser.add_argument("mode", nargs="?", choices=["auto", "solo", "heavy"])
+    parser.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset", "nudge"])
+    parser.add_argument("mode", nargs="?", help="For 'set': auto|solo|heavy. For 'nudge': on|off")
     parser.add_argument("--backend", "-b", default="", choices=["", "devin", "codex", "claude"])
     parser.add_argument("--model", "-m", default="")
+    parser.add_argument("--no-nudge", action="store_true", help="Disable per-session PreInvocation auto-nudge")
+    parser.add_argument("--nudge", action="store_true", help="Enable per-session PreInvocation auto-nudge")
     parser.add_argument("--session", "-s", default=os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip())
     args = parser.parse_args(raw_args)
 
@@ -70,14 +72,32 @@ def cmd_session(raw_args: List[str]) -> int:
         p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
         if os.path.isfile(p):
             os.remove(p)
-        print(f"Reset session {conv_id[:8]} to default (auto).")
+        print(f"Reset session {conv_id[:8]} to default (auto, auto_nudge=true).")
         return 0
 
-    if not args.mode:
+    if args.action == "nudge":
+        val = (args.mode or "").strip().lower()
+        if val not in ("on", "off", "true", "false", "1", "0"):
+            parser.error("Usage: agy-worker session nudge <on|off>")
+        enabled = val in ("on", "true", "1")
+        cur = load_session_mode(conv_id)
+        save_session_mode(
+            conv_id,
+            str(cur.get("mode") or "auto"),
+            backend=str(cur.get("backend") or ""),
+            model=str(cur.get("model") or ""),
+            auto_nudge=enabled,
+        )
+        print(f"Updated session {conv_id[:8]} auto_nudge -> {'on' if enabled else 'off'} (mode={cur.get('mode', 'auto')})")
+        return 0
+
+    if args.mode not in ("auto", "solo", "heavy"):
         parser.error("Provide mode: auto | solo | heavy")
-    save_session_mode(conv_id, args.mode, backend=args.backend, model=args.model)
+    nudge_opt: Optional[bool] = False if args.no_nudge else (True if args.nudge else None)
+    save_session_mode(conv_id, args.mode, backend=args.backend, model=args.model, auto_nudge=nudge_opt)
     pin = f" (backend={args.backend or 'default'}, model={args.model or 'default'})" if (args.backend or args.model) else ""
-    print(f"Updated session {conv_id[:8]} mode -> {args.mode}{pin}")
+    nudge_note = " [auto-nudge=off]" if nudge_opt is False else (" [auto-nudge=on]" if nudge_opt is True else "")
+    print(f"Updated session {conv_id[:8]} mode -> {args.mode}{pin}{nudge_note}")
     return 0
 
 
