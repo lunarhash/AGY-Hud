@@ -26,6 +26,7 @@ from .config import (
     set_by_dotted_key,
 )
 from .renderer import render_hud
+from .updater import check_for_update_cached, clear_update_cache
 
 SAMPLE_STATE: Dict[str, Any] = {
     "cwd": os.getcwd(),
@@ -213,6 +214,11 @@ def cmd_doctor() -> int:
     warm_ms = (time.perf_counter() - t1) * 1000.0
     print(f"  {ok_mark} Render latency: {cold_ms:.2f}ms (first) / {warm_ms:.2f}ms (cached) [budget: <300ms]")
     print(f"  {ok_mark} Cache directory: {CACHE_DIR}")
+    newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True, allow_spawn=False)
+    if newer:
+        print(f"  {warn_mark} Update available: v{__version__} → v{newer} (run 'agy-hud update')")
+    else:
+        print(f"  {ok_mark} Version: v{__version__} (up to date)")
     return 0
 
 
@@ -392,14 +398,30 @@ def cmd_uninstall() -> int:
 
 def cmd_update() -> int:
     repo_root = get_repo_root()
-    if not os.path.isdir(os.path.join(repo_root, ".git")):
-        print(f"⚠ {repo_root} is not a git repository; cannot git pull.", file=sys.stderr)
-        return 1
-    proc = subprocess.run(["git", "-C", repo_root, "pull", "--ff-only"])
-    if proc.returncode == 0:
-        print("\033[32m✓ AGY-Hud updated!\033[0m")
-        return cmd_install()
-    return proc.returncode
+    repo_url = os.environ.get("AGY_HUD_REPO", "https://github.com/lunarhash/AGY-Hud.git")
+    if os.path.isdir(os.path.join(repo_root, ".git")):
+        proc = subprocess.run(["git", "-C", repo_root, "pull", "--ff-only"])
+        if proc.returncode != 0:
+            return proc.returncode
+    else:
+        if not shutil.which("git"):
+            print("⚠ git is required to update from GitHub.", file=sys.stderr)
+            return 1
+        print(f"↻ Migrating {repo_root} to git tracking ({repo_url})...")
+        init_cmd = (
+            f'git -C "{repo_root}" init -b main && '
+            f'git -C "{repo_root}" remote add origin "{repo_url}" && '
+            f'git -C "{repo_root}" fetch origin --tags && '
+            f'git -C "{repo_root}" reset --hard origin/main && '
+            f'git -C "{repo_root}" branch --set-upstream-to=origin/main main'
+        )
+        proc = subprocess.run(["/bin/bash", "-c", init_cmd])
+        if proc.returncode != 0:
+            return proc.returncode
+
+    clear_update_cache(CACHE_DIR)
+    print("\033[32m✓ AGY-Hud updated from GitHub!\033[0m")
+    return cmd_install()
 
 
 # --- Interactive TUI Configurator ---
@@ -418,6 +440,10 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("In-Bar Pace Tick 进度条目标刻度", "quota.showPaceMarker", [True, False]),
     ("Context Value 上下文数值", "display.contextValue", ["auto", "percent", "both", "tokens", "remaining"]),
     ("Compact Hint 满载压缩提示(/compact)", "display.showCompactHint", [True, False]),
+    ("Show Worker Status 显示Worker任务行", "display.showDevin", [True, False]),
+    ("Show Worker Savings 显示介入比例与省Token", "display.showSavings", [True, False]),
+    ("Worker Scope 会话隔离范围", "display.workerScope", ["session", "workspace", "all"]),
+    ("Check Updates GitHub新版提醒", "display.checkUpdates", [True, False]),
     ("Show Tools 工具调用统计", "display.showTools", ["working", True, False]),
     ("Show Tool Targets 显示操作目标文件", "display.showToolTargets", [True, False]),
     ("Show Subagents 子智能体状态", "display.showAgents", [True, False]),

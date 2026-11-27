@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.3.0")
+        self.assertEqual(__version__, "1.4.0")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -209,11 +209,13 @@ class TestAGYHud(unittest.TestCase):
 
                 cfg_en = copy.deepcopy(DEFAULT_CONFIG)
                 cfg_en["language"] = "en"
+                cfg_en["display"]["checkUpdates"] = False
                 out_en = strip_ansi(render_hud(state, cfg_en))
                 self.assertIn("⚡ W:50% (-100k)", out_en)
 
                 cfg_zh = copy.deepcopy(DEFAULT_CONFIG)
                 cfg_zh["language"] = "zh"
+                cfg_zh["display"]["checkUpdates"] = False
                 out_zh = strip_ansi(render_hud(state, cfg_zh))
                 self.assertIn("⚡ W:50% (省100k)", out_zh)
 
@@ -258,6 +260,20 @@ class TestAGYHud(unittest.TestCase):
         self.assertIn("⚠ idle 1m15s", plain_en)
         plain_zh = strip_ansi(format_devin_line(stalled_worker, pal, term_width=120, lang="zh"))
         self.assertIn("⚠ 停滞 1m15s", plain_zh)
+
+    def test_github_update_checker_cached(self) -> None:
+        import time
+        from agy_hud.updater import check_for_update_cached, is_newer_version
+
+        self.assertTrue(is_newer_version("1.5.0", "1.4.0"))
+        self.assertFalse(is_newer_version("1.4.0", "1.4.0"))
+        self.assertFalse(is_newer_version("1.3.9", "1.4.0"))
+
+        with tempfile.TemporaryDirectory() as tmp_cache:
+            with open(os.path.join(tmp_cache, "update-check.json"), "w", encoding="utf-8") as fh:
+                json.dump({"checked_at": time.time(), "latest": "1.5.2"}, fh)
+            self.assertEqual(check_for_update_cached(tmp_cache, "1.4.0", enabled=True, allow_spawn=False), "1.5.2")
+            self.assertIsNone(check_for_update_cached(tmp_cache, "1.5.2", enabled=True, allow_spawn=False))
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Tuple
 
+from . import __version__
 from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES
 from .devin_info import (
     extract_conversation_id,
@@ -18,6 +19,7 @@ from .devin_info import (
 )
 from .git_info import get_git_status
 from .transcript import parse_transcript
+from .updater import check_for_update_cached
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
 
@@ -654,6 +656,11 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
 
     if is_working:
         line1_parts.append(f"{ok}● {agent_state}{rst}")
+
+    if disp.get("checkUpdates", True):
+        newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True)
+        if newer:
+            line1_parts.append(f"{warn}↑v{newer}{rst}")
 
     # --- Line 2: Context & Quota Gauges ---
     cw = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}

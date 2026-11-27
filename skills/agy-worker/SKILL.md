@@ -27,6 +27,7 @@ description: >-
 - **List active workers (with PGID, live action & idle time)**: `agy-worker ps`
 - **Force-kill a hung worker (entire process group)**: `agy-worker kill <job_id | all>`
 - **Pop open live watch terminal**: `agy-worker watch` (or click the `http://127.0.0.1:<port>` dashboard link in AGY-Hud)
+- **One-command rollback of last worker job**: `agy-worker undo [job_id|latest] [--dry-run]`
 - **View session / global saved tokens**: `agy-worker stats` / `agy-worker stats --all`
 
 ## Global Defaults (`~/.gemini/config/agy-worker.json`)
@@ -34,6 +35,8 @@ description: >-
 ```bash
 agy-worker config show
 agy-worker config set defaultModel swe-2-1-max
+agy-worker config set fallbackModels swe-2-1-xhigh,swe-2-1-high
+agy-worker config set notifyOnDone true
 agy-worker config set idleTimeout 180      # seconds of zero activity before auto-kill
 agy-worker config set maxTimeout 900       # hard max runtime in seconds
 agy-worker config set autoWatchPopup false

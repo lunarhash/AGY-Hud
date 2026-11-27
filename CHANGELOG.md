@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.4.0 (2026-11-27)
+
+### New Features
+- **Daily Non-Blocking GitHub Update Checker (`↑v1.x.x`) & Self-Healing `agy-hud update`**: Checks GitHub Releases at most once per 24h in a detached background process (0ms render impact), surfaces a subtle `↑v...` badge in AGY-Hud & `agy-hud doctor`, and automatically migrates non-git installs when running `agy-hud update`.
+- **Auto-Fallback Retry Chain (`fallbackModels`, default `["swe-2-1-xhigh"]`)**: If the primary worker (e.g. `swe-2-1-max`) hits `idleTimeout` or fails unexpectedly, `agy-worker` automatically kills the stalled process group and retries with the next configured fallback model/backend.
+- **Pre-Dispatch Non-Intrusive Git Snapshot & One-Command Rollback (`agy-worker undo`)**: Captures a zero-footprint `git stash create` snapshot + untracked file baseline before each run so any undesirable worker edit can be cleanly reverted with `agy-worker undo [job_id|latest]` (supports `--dry-run`).
+- **macOS Native Desktop Notifications (`notifyOnDone`)**: Pops a lightweight macOS notification when a background worker completes, times out, or fails (`--no-notify` or `agy-worker config set notifyOnDone false` to disable).
+- **Updated Interactive TUI (`agy-hud config`)**: Added `showDevin`, `showSavings`, `workerScope`, and `checkUpdates` directly to the arrow-key configurator.
+
+---
+
 ## v1.3.0 (2026-11-27)
 
 ### New Features

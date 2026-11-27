@@ -56,6 +56,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "showDevin": True,
         "showSavings": True,        # Show estimated tokens & % saved vs running 100% on main model
         "workerScope": "session",   # "session" (current chat only) | "workspace" | "all"
+        "checkUpdates": True,       # Daily non-blocking GitHub release check
         "showTasks": True,
         "showTurns": False,
         "showDuration": False,
