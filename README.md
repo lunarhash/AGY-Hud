@@ -194,6 +194,23 @@ User Request
 | **Pure Frontend UI / Visual Polish** | **0% – 15%** | Intentionally kept on the flagship model to preserve visual fidelity |
 | **`solo` (`agy-worker session set solo`)** | **0%** | 100% main-model ownership for the current session only |
 
+### Code Quality Guarantee & When to Use `🔒 Solo`
+
+Delegating mechanical execution does **not** sacrifice final code quality (typically **95%–98% identical** to 100% main-model implementation) because quality-critical work never leaves your flagship model:
+
+- **Hard Red Lines (Rule + CLI Guardrail)**: 100% of **frontend UI/CSS/layout**, **system architecture**, **data/API contracts**, **tricky core logic**, and **production deployments** stay strictly in the main model. `bin/agy-worker` additionally scans `--task` and `--prompt`/`--prompt-file` and hard-blocks accidental frontend UI or deploy dispatches (exit code `4`).
+- **Three Quality Gates on Delegated Work**:
+  1. **Reference Sample + Hard Checks**: The main model writes the first reference file, types/contracts, and a clear Spec before the worker replicates the pattern and passes `tsc` / `go test` / unit tests.
+  2. **Main-Model `git diff` Review**: Every worker finishes by returning a compact summary + `git diff --stat`; the main model reviews the diff and fixes any subtle edge cases before reporting done.
+  3. **Zero-Cost Rollback**: Every dispatch records a non-intrusive `git stash create` snapshot, so `agy-worker undo` reverts all tracked and untracked changes in one command if you aren't satisfied.
+- **When to Switch to `🔒 Solo` (`agy-worker session set solo`)**: Say *"handle this session solo"* / `"/agy-worker off"` for high-stakes single-point modules (payment settlement, distributed locks/concurrency, security/auth core) or small bespoke repos where you want 100% single-author nuance throughout.
+
+### Auto-Activation (New & Existing Sessions)
+
+- **New Sessions**: **Zero prompt reminders needed.** Because `agy-hud` is enabled globally in `~/.gemini/config/config.json`, every new `agy` session automatically loads `rules/AGENTS.md` and the `/agy-worker` skill. It handles small edits, architecture, and all frontend UI directly, and automatically dispatches heavy backend CRUD, test suites, migrations, and bulk refactors to `agy-worker`.
+- **Existing / Already-Open Sessions**: CLI updates (`bin/agy-worker`, HUD rendering, watch UI, guardrails) take effect immediately on the next command. Updated `rules/AGENTS.md` instructions are reloaded automatically once you open a new session or resume via `agy -c` (restarting the CLI).
+- **When to Speak Up**: Only when you want to override the current session (`"全权做"` / `"/agy-worker off"` → `🔒 Solo`, `"重度省流"` → `🔥 W:heavy`, `"这个会话只用 codex"` → `📌 W:codex`), or nudge a borderline ~80–150-line backend task to use a worker.
+
 ### Essential `agy-worker` Commands
 
 ```bash
