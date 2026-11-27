@@ -2,42 +2,39 @@
 name: agy-worker
 description: >-
   Control AGY Worker multi-backend delegation (Devin free SWE-2.1, local Codex,
-  local Claude Code), toggle per-session full-ownership mode, switch default
-  models, pop open live watch terminals, or share/install the plugin on other
-  machines. Activate when the user mentions /agy-worker, worker mode, devin
-  delegation, switching to swe-2-1-max/xhigh/codex/claude, or watching live
-  worker logs.
+  local Claude Code), set persistent per-session modes (solo/auto/heavy/pinned),
+  inspect live worker steps & intervention ratio, kill hung processes, or pop
+  open live watch terminals. Activate when the user mentions /agy-worker, worker
+  mode, solo/全权做, switching to swe-2-1-max/xhigh/codex/claude, killing stuck
+  workers, or checking token savings.
 ---
 
-# AGY Worker Skill
+# AGY Worker Skill (v1.3)
 
-## Quick Actions
+## Per-Session Mode Commands (Never Mutates Global Config)
 
-- **Disable for current session only (main agent does 100% of work)**:
-  Acknowledge and do NOT invoke `agy-worker` for the rest of this conversation. Do NOT modify `~/.gemini/config/agy-worker.json`.
-- **Switch model/backend for current task or session**:
-  - Free Devin tiers: `--model swe-2-1-low` | `swe-2-1-medium` | `swe-2-1-high` | `swe-2-1-xhigh` | `swe-2-1-max`
-  - Local Codex CLI: `--backend codex` (optional `--model <codex-model>`)
-  - Local Claude Code CLI: `--backend claude` (optional `--model <claude-model>`)
-  - Paid Devin models (ONLY when user explicitly asks): `--model <slug> --allow-paid`
-- **Pop open a terminal window to watch live worker output**:
-  ```bash
-  agy-worker watch
-  ```
-  (Users can also Cmd+Click the `[围观]` link directly in AGY-Hud.)
-- **Change global defaults (persists across all sessions)**:
-  ```bash
-  agy-worker config show
-  agy-worker config set defaultModel swe-2-1-max
-  agy-worker config set defaultBackend devin
-  agy-worker config set bypass true
-  agy-worker config set autoWatchPopup false
-  agy-worker config set enabled true
-  ```
-- **Check active/recent workers or clean stale files**:
-  ```bash
-  agy-worker status
-  agy-worker clean
-  ```
-- **Share with colleagues or install on another Mac**:
-  Copy or push `~/.gemini/config/plugins/agy-worker` to a Git repo and run `./install.sh` on the target machine.
+- **Main agent full ownership (`🔒 Solo`)**: `agy-worker session set solo`
+- **Default balanced delegation (`auto`)**: `agy-worker session set auto` (or `agy-worker session reset`)
+- **Aggressive token saving (`🔥 W:heavy`)**: `agy-worker session set heavy`
+- **Pin backend/model for this session (`📌 W:...`)**:
+  `agy-worker session set auto --backend codex`
+  `agy-worker session set auto --backend claude`
+  `agy-worker session set auto --model swe-2-1-xhigh`
+- **Inspect current session mode**: `agy-worker session show`
+
+## Live Monitoring, Anti-Hang & Stats
+
+- **List active workers (with PGID, live action & idle time)**: `agy-worker ps`
+- **Force-kill a hung worker (entire process group)**: `agy-worker kill <job_id | all>`
+- **Pop open live watch terminal**: `agy-worker watch` (or click the `http://127.0.0.1:<port>` dashboard link in AGY-Hud)
+- **View session / global saved tokens**: `agy-worker stats` / `agy-worker stats --all`
+
+## Global Defaults (`~/.gemini/config/agy-worker.json`)
+
+```bash
+agy-worker config show
+agy-worker config set defaultModel swe-2-1-max
+agy-worker config set idleTimeout 180      # seconds of zero activity before auto-kill
+agy-worker config set maxTimeout 900       # hard max runtime in seconds
+agy-worker config set autoWatchPopup false
+```

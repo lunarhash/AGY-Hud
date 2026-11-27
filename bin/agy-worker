@@ -1,19 +1,18 @@
 #!/usr/bin/env python3
-"""AGY Worker: Unified multi-backend worker CLI for Antigravity.
-
-Supports delegating tasks to:
-- Devin CLI (default, free SWE-2.1 models by default; supports any Devin model with --allow-paid)
-- Local Codex CLI (`--backend codex` or `--model codex[:model]`)
-- Local Claude Code CLI (`--backend claude` or `--model claude[:model]`)
+"""AGY Worker v1.3: Unified multi-backend worker CLI for Antigravity.
 
 Features:
-- Bypass startup by default (`--permission-mode dangerous` for Devin,
-  `--dangerously-bypass-approvals-and-sandbox` for Codex,
-  `--dangerously-skip-permissions` for Claude)
-- Free-model guard on Devin backend (blocks paid `-lightning` / Claude / GPT on Devin unless `--allow-paid`)
-- Real-time atomic status reporting to AGY-Hud
-- Auto-generated macOS `.command` live-watch launcher for one-click (Cmd+Click) terminal popup + `agy-worker watch`
-- Compact stdout summary to keep the coordinator agent's context window lean
+- Multi-backend dispatch: Devin CLI (free SWE-2.1 Max default), local Codex CLI, local Claude Code CLI
+- Bypass startup by default + free-model guardrail on Devin backend
+- Per-session delegation modes (`auto` | `solo` | `heavy`, plus optional pinned backend/model)
+- Live 1.5s Devin SQLite probe (`tool_call_state` + `message_nodes` + `git status`) streaming
+  real-time steps into both `.log` (for terminal `tail -f`) and the live web dashboard
+- 4-layer anti-hang / zombie protection:
+  1. Isolated process group (`start_new_session=True` + `os.killpg` SIGTERM -> SIGKILL)
+  2. Idle / hang watchdog (`idleTimeout`, default 180s) + hard max timeout (`maxTimeout`, default 900s)
+  3. Parent-death orphan guard (auto-terminates child process group if parent dies)
+  4. Manual kill via `agy-worker kill <id|all>` or one-click red button in the live-watch dashboard
+- Exact offloaded token measurement & per-session savings stats for AGY-Hud
 """
 
 from __future__ import annotations
@@ -41,6 +40,7 @@ HUD_CONFIG_DIR = os.environ.get(
 )
 STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-workers")
 STATS_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-workers-stats")
+SESSION_MODES_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-session-modes")
 LEGACY_STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "devin-workers")
 DEVIN_SESSIONS_DB = os.path.expanduser("~/.local/share/devin/cli/sessions.db")
 CONFIG_PATH = os.path.expanduser("~/.gemini/config/agy-worker.json")
@@ -53,7 +53,9 @@ DEFAULT_USER_CONFIG: Dict[str, Any] = {
     "bypass": True,
     "freeOnlyOnDevin": True,
     "autoWatchPopup": False,
-    "terminal": "auto",  # auto | ghostty | iterm | terminal
+    "terminal": "auto",     # auto | ghostty | iterm | terminal
+    "idleTimeout": 180,     # seconds of zero activity before killing hung worker (0 = disabled)
+    "maxTimeout": 900,      # hard max runtime in seconds (0 = disabled)
 }
 
 DEVIN_FREE_MODELS = {
@@ -102,7 +104,7 @@ def _save_user_config(cfg: Dict[str, Any]) -> None:
 
 def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp.{os.getpid()}"
+    tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, ensure_ascii=False)
     os.replace(tmp, path)
@@ -120,6 +122,33 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
+def _kill_process_group(pgid: int, grace_sec: float = 3.0) -> None:
+    """Send SIGTERM to the entire process group, then SIGKILL if still alive after grace_sec."""
+    if pgid <= 1:
+        return
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except PermissionError:
+        try:
+            os.kill(pgid, signal.SIGTERM)
+        except OSError:
+            return
+    deadline = time.time() + grace_sec
+    while time.time() < deadline:
+        if not _pid_alive(pgid):
+            return
+        time.sleep(0.15)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        try:
+            os.kill(pgid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
 def _resolve_bin(name: str, fallback: str = "") -> Optional[str]:
     found = shutil.which(name)
     if found:
@@ -131,20 +160,27 @@ def _resolve_bin(name: str, fallback: str = "") -> Optional[str]:
     return None
 
 
-def _git_changed_files(cwd: str) -> Optional[set[str]]:
+def _git_status_lines(cwd: str) -> Optional[List[str]]:
     try:
         res = subprocess.run(
             ["git", "status", "--porcelain"],
             cwd=cwd,
             capture_output=True,
             text=True,
-            timeout=3,
+            timeout=2.5,
         )
         if res.returncode != 0:
             return None
-        return {line[3:].strip() for line in res.stdout.splitlines() if len(line) >= 4}
+        return [line.rstrip() for line in res.stdout.splitlines() if line.strip()]
     except Exception:
         return None
+
+
+def _git_changed_files(cwd: str) -> Optional[set[str]]:
+    lines = _git_status_lines(cwd)
+    if lines is None:
+        return None
+    return {line[3:].strip() for line in lines if len(line) >= 4}
 
 
 def _git_diff_stat(cwd: str) -> str:
@@ -184,50 +220,170 @@ def _fmt_tokens(n: float) -> str:
     return str(int(round(n)))
 
 
-def _measure_devin_tokens(cwd: str, model: str, started_at: float) -> Optional[Dict[str, Any]]:
-    """Read exact per-turn input tokens & output volume from Devin's local SQLite DB (read-only, indexed)."""
+# ---------------------------------------------------------------------------
+# Per-session mode persistence (`auto` | `solo` | `heavy`, optional pin)
+# ---------------------------------------------------------------------------
+
+def _load_session_mode(conv_id: str) -> Dict[str, Any]:
+    default = {"mode": "auto", "backend": "", "model": "", "updated_at": 0.0}
+    if not conv_id:
+        return default
+    p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
+    if not os.path.isfile(p):
+        return default
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            out = dict(default)
+            out.update(d)
+            return out
+    except Exception:
+        pass
+    return default
+
+
+def _save_session_mode(conv_id: str, mode: str, backend: str = "", model: str = "") -> str:
+    os.makedirs(SESSION_MODES_DIR, exist_ok=True)
+    p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
+    payload = {
+        "conversation_id": conv_id,
+        "mode": mode,
+        "backend": backend,
+        "model": model,
+        "updated_at": time.time(),
+    }
+    _atomic_write_json(p, payload)
+    return p
+
+
+def _cmd_session(raw_args: List[str]) -> int:
+    parser = argparse.ArgumentParser(prog="agy-worker session")
+    parser.add_argument("action", nargs="?", default="show", choices=["show", "set", "reset"])
+    parser.add_argument("mode", nargs="?", choices=["auto", "solo", "heavy"])
+    parser.add_argument("--backend", "-b", default="", choices=["", "devin", "codex", "claude"])
+    parser.add_argument("--model", "-m", default="")
+    parser.add_argument("--session", "-s", default=os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip())
+    args = parser.parse_args(raw_args)
+
+    conv_id = args.session.strip()
+    if not conv_id:
+        print("Error: no conversation ID found (pass --session <id> or run inside an Antigravity session).", file=sys.stderr)
+        return 2
+
+    if args.action == "show":
+        sm = _load_session_mode(conv_id)
+        print(json.dumps({"conversation_id": conv_id, **sm}, indent=2, ensure_ascii=False))
+        return 0
+
+    if args.action == "reset":
+        p = os.path.join(SESSION_MODES_DIR, f"{conv_id}.json")
+        if os.path.isfile(p):
+            os.remove(p)
+        print(f"Reset session {conv_id[:8]} to default (auto).")
+        return 0
+
+    if not args.mode:
+        parser.error("Provide mode: auto | solo | heavy")
+    _save_session_mode(conv_id, args.mode, backend=args.backend, model=args.model)
+    pin = f" (backend={args.backend or 'default'}, model={args.model or 'default'})" if (args.backend or args.model) else ""
+    print(f"Updated session {conv_id[:8]} mode -> {args.mode}{pin}")
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Devin SQLite live probe & final token measurement
+# ---------------------------------------------------------------------------
+
+def _probe_devin_live(
+    cwd: str,
+    model: str,
+    started_at: float,
+    cached_sid: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Fast read-only indexed probe into Devin's sessions.db for live steps & heartbeat."""
     if not os.path.isfile(DEVIN_SESSIONS_DB):
         return None
     target_cwd = os.path.realpath(cwd)
     try:
-        conn = sqlite3.connect(f"file:{DEVIN_SESSIONS_DB}?mode=ro", uri=True, timeout=2.0)
+        conn = sqlite3.connect(f"file:{DEVIN_SESSIONS_DB}?mode=ro", uri=True, timeout=1.5)
         try:
             cur = conn.cursor()
-            rows = cur.execute(
-                "SELECT id, working_directory, model, created_at "
-                "FROM sessions ORDER BY last_activity_at DESC LIMIT 20"
-            ).fetchall()
-            matched_sid = None
-            for sid, wdir, mdl, created in rows:
-                try:
-                    w_real = os.path.realpath(str(wdir or ""))
-                except Exception:
-                    w_real = str(wdir or "")
-                if w_real == target_cwd and float(created or 0) >= (started_at - 15.0):
-                    if not mdl or str(mdl).lower() == model.lower():
-                        matched_sid = sid
-                        break
-                    if matched_sid is None:
-                        matched_sid = sid
-            if not matched_sid:
-                return None
+            sid = cached_sid
+            last_activity_at = 0.0
 
-            node_rows = cur.execute(
-                "SELECT json_extract(metadata, '$.num_tokens_preceding'), length(chat_message) "
-                "FROM message_nodes "
-                "WHERE session_id = ? AND json_extract(metadata, '$.num_tokens_preceding') IS NOT NULL",
-                (matched_sid,),
+            if sid:
+                row = cur.execute(
+                    "SELECT last_activity_at FROM sessions WHERE id = ?",
+                    (sid,),
+                ).fetchone()
+                if row:
+                    last_activity_at = float(row[0] or 0)
+                else:
+                    sid = None
+
+            if not sid:
+                rows = cur.execute(
+                    "SELECT id, working_directory, model, created_at, last_activity_at "
+                    "FROM sessions ORDER BY last_activity_at DESC LIMIT 20"
+                ).fetchall()
+                for r_sid, wdir, mdl, created, last_act in rows:
+                    try:
+                        w_real = os.path.realpath(str(wdir or ""))
+                    except Exception:
+                        w_real = str(wdir or "")
+                    if w_real == target_cwd and float(created or 0) >= (started_at - 15.0):
+                        if not mdl or str(mdl).lower() == model.lower():
+                            sid = r_sid
+                            last_activity_at = float(last_act or 0)
+                            break
+                        if sid is None:
+                            sid = r_sid
+                            last_activity_at = float(last_act or 0)
+                if not sid:
+                    return None
+
+            # Tool calls (ordered by rowid)
+            tc_rows = cur.execute(
+                "SELECT tool_call_id, tool_call_json FROM tool_call_state WHERE session_id = ? ORDER BY rowid ASC",
+                (sid,),
             ).fetchall()
-            if not node_rows:
-                return None
-            in_tok = sum(int(r[0] or 0) for r in node_rows)
-            out_tok = sum(max(1, int(r[1] or 0) // 4) for r in node_rows)
+            tool_events: List[Dict[str, str]] = []
+            for tc_id, tc_json in tc_rows:
+                title = ""
+                kind = "tool"
+                if tc_json:
+                    try:
+                        obj = json.loads(tc_json)
+                        title = str(obj.get("title") or "").strip()
+                        kind = str(obj.get("kind") or "tool").strip()
+                    except Exception:
+                        pass
+                if not title:
+                    title = str(tc_id).split(":", 1)[0]
+                tool_events.append({"id": str(tc_id), "kind": kind, "title": title})
+
+            # Assistant turns & exact token telemetry
+            node_rows = cur.execute(
+                "SELECT node_id, json_extract(metadata, '$.num_tokens_preceding'), length(chat_message), created_at "
+                "FROM message_nodes "
+                "WHERE session_id = ? AND json_extract(metadata, '$.num_tokens_preceding') IS NOT NULL "
+                "ORDER BY node_id ASC",
+                (sid,),
+            ).fetchall()
+            in_tok = sum(int(r[1] or 0) for r in node_rows)
+            out_tok = sum(max(1, int(r[2] or 0) // 4) for r in node_rows)
+            latest_node_ts = max((float(r[3] or 0) for r in node_rows), default=0.0)
+
             return {
+                "session_id": sid,
+                "last_activity_at": max(last_activity_at, latest_node_ts),
+                "tool_events": tool_events,
                 "turns": len(node_rows),
                 "input_tokens": in_tok,
                 "output_tokens": out_tok,
                 "total_tokens": in_tok + out_tok,
-                "exact": True,
+                "exact": len(node_rows) > 0,
             }
         finally:
             conn.close()
@@ -236,7 +392,6 @@ def _measure_devin_tokens(cwd: str, model: str, started_at: float) -> Optional[D
 
 
 def _estimate_fallback_tokens(prompt_bytes: int, log_path: str, cwd: str) -> Dict[str, Any]:
-    """Conservative fallback estimate when exact backend DB telemetry isn't available."""
     log_bytes = 0
     try:
         log_bytes = os.path.getsize(log_path)
@@ -267,7 +422,6 @@ def _record_session_savings(
     model: str,
     usage: Dict[str, Any],
 ) -> None:
-    """Accumulate offloaded worker tokens per Antigravity conversation for AGY-Hud display."""
     key = conv_id if conv_id else "_global"
     os.makedirs(STATS_DIR, exist_ok=True)
     stats_path = os.path.join(STATS_DIR, f"{key}.json")
@@ -308,6 +462,10 @@ def _record_session_savings(
         pass
 
 
+# ---------------------------------------------------------------------------
+# Live-watch terminal launcher & interactive web dashboard
+# ---------------------------------------------------------------------------
+
 def _write_watch_launcher(
     watch_path: str,
     log_path: str,
@@ -327,7 +485,7 @@ echo "  Backend : {backend} ({model})"
 echo "  Task    : {task_label}"
 echo "  CWD     : {cwd}"
 echo "  Log     : {log_path}"
-echo "  (Press Ctrl+C to close live tail)"
+echo "  (Live steps stream below — press Ctrl+C to close)"
 echo "══════════════════════════════════════════════════════════════════"
 echo ""
 tail -n 120 -f {shlex.quote(log_path)}
@@ -357,7 +515,6 @@ def _open_watch_terminal(watch_path: str, terminal_pref: str = "auto") -> bool:
         subprocess.Popen(["open", "-a", "Terminal", watch_path])
         return True
 
-    # Auto: prefer iTerm or Terminal for reliable .command execution, or Ghostty if available
     if os.path.isdir("/Applications/iTerm.app"):
         subprocess.Popen(["open", "-a", "iTerm", watch_path])
         return True
@@ -373,13 +530,10 @@ def _start_watch_server(
     task_label: str,
     terminal_pref: str,
     state_ref: Dict[str, Any],
+    live_ctx: Dict[str, Any],
+    kill_callback: Any,
 ) -> Tuple[Optional[ThreadingHTTPServer], str]:
-    """Start a lightweight localhost HTTP click-bridge on an ephemeral port.
-
-    Clicking http://127.0.0.1:<port> in ANY terminal (Apple Terminal, Orca,
-    Ghostty, iTerm2, VSCode) pops open the native watch terminal immediately
-    and also renders a live-streaming dark log view in the browser.
-    """
+    """Localhost HTTP live-watch dashboard with live timeline, git files, heartbeat & kill button."""
     last_pop = [0.0]
     pop_lock = threading.Lock()
 
@@ -395,36 +549,115 @@ def _start_watch_server(
             return False
 
     esc_title = html_lib.escape(f"{backend.upper()} [{model}] · {task_label}")
-    esc_log = html_lib.escape(log_path)
+    esc_cwd = html_lib.escape(str(state_ref.get("cwd") or ""))
 
     page_html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>AGY Worker · {esc_title}</title>
 <style>
-  body {{ margin:0; background:#0d1117; color:#e6edf3; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }}
-  header {{ position:sticky; top:0; background:#161b22; border-bottom:1px solid #30363d; padding:10px 16px; display:flex; justify-content:space-between; align-items:center; gap:12px; }}
-  .badge {{ color:#58a6ff; font-weight:600; }}
-  button {{ background:#21262d; color:#e6edf3; border:1px solid #30363d; border-radius:6px; padding:4px 10px; cursor:pointer; font:inherit; }}
-  button:hover {{ background:#30363d; }}
-  pre {{ margin:0; padding:16px; white-space:pre-wrap; word-break:break-word; }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; background:#0b0e14; color:#e6edf3; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; }}
+  header {{ position:sticky; top:0; z-index:10; background:#141923; border-bottom:1px solid #262e3d; padding:10px 16px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }}
+  .title {{ color:#58a6ff; font-weight:600; }}
+  .meta {{ color:#8b949e; font-size:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }}
+  .pill {{ padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; background:#1f2937; color:#e6edf3; }}
+  .pill.run {{ background:#1d3b2a; color:#4ade80; }}
+  .pill.warn {{ background:#3d2f12; color:#fbbf24; }}
+  .pill.err {{ background:#3d161b; color:#f87171; }}
+  .actions {{ display:flex; gap:8px; }}
+  button {{ background:#1f2633; color:#e6edf3; border:1px solid #303a4d; border-radius:6px; padding:5px 11px; cursor:pointer; font:12px inherit; }}
+  button:hover {{ background:#2a3345; }}
+  button.kill {{ background:#3d161b; border-color:#7f1d1d; color:#fca5a5; }}
+  button.kill:hover {{ background:#5c1d24; }}
+  .grid {{ display:grid; grid-template-columns: 1.3fr 0.7fr; gap:12px; padding:12px 16px; }}
+  @media (max-width: 900px) {{ .grid {{ grid-template-columns: 1fr; }} }}
+  .card {{ background:#111620; border:1px solid #222a38; border-radius:8px; overflow:hidden; }}
+  .card h3 {{ margin:0; padding:8px 12px; font-size:12px; color:#94a3b8; background:#161c28; border-bottom:1px solid #222a38; display:flex; justify-content:space-between; }}
+  .steps {{ padding:10px 12px; max-height:38vh; overflow:auto; }}
+  .step {{ padding:4px 0; border-bottom:1px dashed #1e2636; display:flex; gap:8px; }}
+  .step:last-child {{ border-bottom:none; }}
+  .ts {{ color:#64748b; flex-shrink:0; }}
+  .kind {{ color:#c084fc; flex-shrink:0; min-width:54px; }}
+  .files {{ padding:10px 12px; max-height:38vh; overflow:auto; color:#7dd3fc; }}
+  .log-wrap {{ padding:0 16px 16px; }}
+  pre {{ margin:0; padding:12px; background:#0d1117; border:1px solid #222a38; border-radius:8px; white-space:pre-wrap; word-break:break-word; max-height:42vh; overflow:auto; }}
 </style></head><body>
 <header>
-  <div><span class="badge">⚙ {esc_title}</span> <span id="st" style="color:#8b949e;margin-left:8px;">running...</span></div>
-  <div><button onclick="fetch('/pop')">重新弹出终端</button></div>
+  <div>
+    <div class="title">⚙ {esc_title}</div>
+    <div class="meta">
+      <span id="st" class="pill run">running</span>
+      <span id="dur">0s</span>
+      <span id="hb">活跃 0s 前</span>
+      <span id="tok">0 tok</span>
+      <span style="color:#64748b">{esc_cwd}</span>
+    </div>
+  </div>
+  <div class="actions">
+    <button onclick="fetch('/pop')">弹出终端</button>
+    <button class="kill" id="killBtn" onclick="killJob()">终止任务</button>
+  </div>
 </header>
-<pre id="out">Loading {esc_log}...</pre>
+<div class="grid">
+  <div class="card">
+    <h3><span>实时执行步骤 (Live Steps)</span><span id="stepCount">0</span></h3>
+    <div id="steps" class="steps"><span style="color:#64748b">等待模型首次动作...</span></div>
+  </div>
+  <div class="card">
+    <h3><span>改动文件 (git status)</span><span id="fileCount">0</span></h3>
+    <div id="files" class="files"><span style="color:#64748b">暂无文件变更</span></div>
+  </div>
+</div>
+<div class="log-wrap">
+  <div class="card">
+    <h3><span>实时日志流</span><span id="act" style="color:#38bdf8"></span></h3>
+    <pre id="out">Loading...</pre>
+  </div>
+</div>
 <script>
+async function killJob() {{
+  if (!confirm('确认强制终止该 Worker 及其所有子进程？')) return;
+  document.getElementById('killBtn').disabled = true;
+  await fetch('/kill', {{ method: 'POST' }});
+}}
+function esc(s) {{ return String(s).replace(/[&<>]/g, c => ({{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c])); }}
 async function tick() {{
   try {{
-    const r = await fetch('/log');
+    const r = await fetch('/events');
     const d = await r.json();
-    document.getElementById('st').textContent = d.status + ' · ' + d.elapsed;
+    const stEl = document.getElementById('st');
+    stEl.textContent = d.status + (d.kill_reason ? ' (' + d.kill_reason + ')' : '');
+    stEl.className = 'pill ' + (d.status === 'running' ? (d.idle_seconds >= 60 ? 'warn' : 'run') : (d.status === 'done' ? 'run' : 'err'));
+    document.getElementById('dur').textContent = '耗时 ' + d.elapsed;
+    const hbEl = document.getElementById('hb');
+    hbEl.textContent = d.idle_seconds >= 60 ? ('⚠ 停滞 ' + d.idle_str) : ('活跃 ' + d.idle_str + ' 前');
+    hbEl.style.color = d.idle_seconds >= 60 ? '#fbbf24' : '#4ade80';
+    document.getElementById('tok').textContent = d.tokens_str ? (d.tokens_str + ' tok · ' + d.turns + ' 轮') : '计费统计中';
+    document.getElementById('act').textContent = d.current_action || '';
+
+    const stepsEl = document.getElementById('steps');
+    document.getElementById('stepCount').textContent = d.steps.length;
+    if (d.steps.length) {{
+      stepsEl.innerHTML = d.steps.map(s => `<div class="step"><span class="ts">${{esc(s.ts)}}</span><span class="kind">${{esc(s.kind)}}</span><span>${{esc(s.title)}}</span></div>`).join('');
+      stepsEl.scrollTop = stepsEl.scrollHeight;
+    }}
+
+    const filesEl = document.getElementById('files');
+    document.getElementById('fileCount').textContent = d.files.length;
+    filesEl.innerHTML = d.files.length ? d.files.map(f => `<div>${{esc(f)}}</div>`).join('') : '<span style="color:#64748b">暂无文件变更</span>';
+
     const pre = document.getElementById('out');
-    const atBottom = (window.innerHeight + window.scrollY) >= (document.body.offsetHeight - 40);
-    pre.textContent = d.text || '(waiting for output...)';
-    if (atBottom) window.scrollTo(0, document.body.scrollHeight);
-    if (d.status === 'running') setTimeout(tick, 400);
+    const atBottom = (pre.scrollTop + pre.clientHeight) >= (pre.scrollHeight - 30);
+    pre.textContent = d.log || '(等待输出...)';
+    if (atBottom) pre.scrollTop = pre.scrollHeight;
+
+    if (d.status === 'running') {{
+      setTimeout(tick, 600);
+    }} else {{
+      document.getElementById('killBtn').disabled = true;
+    }}
   }} catch (e) {{
-    document.getElementById('st').textContent = 'finished (worker exited)';
+    document.getElementById('st').textContent = 'finished';
+    document.getElementById('killBtn').disabled = true;
   }}
 }}
 tick();
@@ -434,13 +667,28 @@ tick();
         def log_message(self, format: str, *args: Any) -> None:
             return
 
+        def do_POST(self) -> None:
+            path = self.path.split("?", 1)[0]
+            if path == "/kill":
+                try:
+                    kill_callback("killed via live-watch UI")
+                except Exception:
+                    pass
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(b'{"ok":true}')
+                return
+            self.send_response(404)
+            self.end_headers()
+
         def do_GET(self) -> None:
             path = self.path.split("?", 1)[0]
             if path == "/favicon.ico":
                 self.send_response(204)
                 self.end_headers()
                 return
-            if path == "/log":
+            if path in ("/events", "/log"):
                 try:
                     with open(log_path, "r", encoding="utf-8", errors="replace") as fh:
                         txt = fh.read()
@@ -450,10 +698,21 @@ tick();
                 started = float(state_ref.get("started_at") or time.time())
                 fin = state_ref.get("finished_at")
                 dur = (float(fin) - started) if fin else (time.time() - started)
+                idle_sec = float(state_ref.get("idle_seconds") or 0.0)
+                live_tok = int(state_ref.get("live_tokens") or state_ref.get("tokens_saved") or 0)
                 payload = json.dumps(
                     {
                         "status": state_ref.get("status", "running"),
+                        "kill_reason": state_ref.get("kill_reason", ""),
                         "elapsed": _fmt_elapsed(dur),
+                        "idle_seconds": int(idle_sec),
+                        "idle_str": _fmt_elapsed(idle_sec),
+                        "current_action": state_ref.get("current_action", ""),
+                        "tokens_str": _fmt_tokens(live_tok) if live_tok > 0 else "",
+                        "turns": int(live_ctx.get("turns") or 0),
+                        "steps": list(live_ctx.get("steps") or [])[-80:],
+                        "files": list(live_ctx.get("files") or [])[:50],
+                        "log": txt[-65536:],
                         "text": txt[-65536:],
                     },
                     ensure_ascii=False,
@@ -470,7 +729,6 @@ tick();
                 self.end_headers()
                 return
 
-            # Main click endpoint: ignore browser speculative prefetches
             sec_purpose = (self.headers.get("Sec-Purpose") or self.headers.get("Purpose") or "").lower()
             if "prefetch" not in sec_purpose and "nopop=1" not in self.path:
                 _trigger_pop()
@@ -491,13 +749,22 @@ tick();
         return None, ""
 
 
+# ---------------------------------------------------------------------------
+# Backend resolution & CLI commands
+# ---------------------------------------------------------------------------
+
 def _resolve_backend_and_model(
     backend_arg: Optional[str],
     model_arg: Optional[str],
     cfg: Dict[str, Any],
+    session_mode: Dict[str, Any],
 ) -> Tuple[str, str]:
     raw_model = (model_arg or "").strip()
     raw_backend = (backend_arg or "").strip().lower()
+
+    if not raw_backend and not raw_model:
+        raw_backend = str(session_mode.get("backend") or "").strip().lower()
+        raw_model = str(session_mode.get("model") or "").strip()
 
     if not raw_backend:
         lower = raw_model.lower()
@@ -516,9 +783,7 @@ def _resolve_backend_and_model(
     if raw_backend == "devin":
         if not raw_model:
             raw_model = str(cfg.get("defaultModel") or "swe-2-1-max")
-    elif raw_backend == "codex":
-        raw_model = raw_model or "default"
-    elif raw_backend == "claude":
+    elif raw_backend in ("codex", "claude"):
         raw_model = raw_model or "default"
     else:
         raise ValueError(f"Unsupported backend: {raw_backend}. Use devin, codex, or claude.")
@@ -537,7 +802,6 @@ def _build_command(
     sandbox: bool,
     verbosity: int,
 ) -> Tuple[List[str], Optional[str]]:
-    """Return (argv, stdin_text) for the selected CLI backend."""
     if backend == "devin":
         bin_path = _resolve_bin("devin", "~/.local/bin/devin")
         if not bin_path:
@@ -563,7 +827,6 @@ def _build_command(
             cmd.extend(["--", prompt_text or ""])
         return cmd, None
 
-    # Codex & Claude both take prompt via stdin/arg cleanly
     full_prompt = prompt_text or ""
     if prompt_file:
         with open(prompt_file, "r", encoding="utf-8") as fh:
@@ -621,11 +884,14 @@ def _cmd_status() -> int:
             continue
         status = d.get("status", "running")
         pid = int(d.get("pid") or 0)
+        pgid = int(d.get("pgid") or d.get("child_pid") or 0)
         if status == "running" and not _pid_alive(pid):
             status = "stale"
         started = float(d.get("started_at") or now)
         finished = d.get("finished_at")
         dur = (float(finished) - started) if finished else (now - started)
+        idle = int(d.get("idle_seconds") or 0)
+        act = d.get("current_action") or ""
         entries.append(
             (
                 d.get("id", os.path.basename(p)),
@@ -634,14 +900,101 @@ def _cmd_status() -> int:
                 d.get("model", "?"),
                 d.get("task", "?"),
                 _fmt_elapsed(dur),
-                d.get("watch_cmd") or d.get("log_file", ""),
+                f"idle {_fmt_elapsed(idle)}" if status == "running" else "",
+                act,
+                pgid,
+                d.get("watch_url") or d.get("watch_cmd") or d.get("log_file", ""),
             )
         )
     if not entries:
         print("No workers active.")
         return 0
-    for jid, st, be, mdl, task, dur, watch in entries:
-        print(f"[{st}] {jid} | {be}:{mdl} | {task} ({dur}) | {watch}")
+    for jid, st, be, mdl, task, dur, idle_s, act, pgid, watch in entries:
+        extra = f" | {act}" if act else ""
+        idle_part = f" | {idle_s}" if idle_s else ""
+        print(f"[{st}] {jid} (pgid={pgid}) | {be}:{mdl} | {task} ({dur}{idle_part}){extra} | {watch}")
+    return 0
+
+
+def _cmd_kill(target: str) -> int:
+    if not target:
+        print("Usage: agy-worker kill <job_id | all>", file=sys.stderr)
+        return 2
+    killed = 0
+    for p in _list_worker_files():
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            continue
+        jid = str(d.get("id") or "")
+        if target != "all" and jid != target and not jid.startswith(target):
+            continue
+        pid = int(d.get("pid") or 0)
+        pgid = int(d.get("pgid") or d.get("child_pid") or 0)
+        if pgid > 1:
+            _kill_process_group(pgid, grace_sec=2.0)
+        if pid > 1 and _pid_alive(pid):
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except OSError:
+                pass
+        d["status"] = "killed"
+        d["kill_reason"] = "killed via CLI"
+        d["finished_at"] = time.time()
+        d["watch_url"] = ""
+        try:
+            _atomic_write_json(p, d)
+        except Exception:
+            pass
+        killed += 1
+        print(f"Killed worker {jid} (pgid={pgid}, pid={pid}).")
+    if killed == 0:
+        print(f"No matching worker found for '{target}'.")
+    return 0
+
+
+def _cmd_stats(raw_args: List[str]) -> int:
+    show_all = "--all" in raw_args
+    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    if not os.path.isdir(STATS_DIR):
+        print("No worker savings recorded yet.")
+        return 0
+    if not show_all and conv_id:
+        p = os.path.join(STATS_DIR, f"{conv_id}.json")
+        if not os.path.isfile(p):
+            print(f"No worker jobs recorded in current session ({conv_id[:8]}).")
+            return 0
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        print(
+            f"Session {conv_id[:8]}: {d.get('jobs', 0)} job(s) | "
+            f"saved {_fmt_tokens(d.get('saved_tokens', 0))} tokens ({d.get('saved_turns', 0)} turns)"
+        )
+        for bk, tok in (d.get("backends") or {}).items():
+            print(f"  - {bk}: {_fmt_tokens(tok)}")
+        return 0
+
+    total_jobs = 0
+    total_tok = 0
+    total_turns = 0
+    by_backend: Dict[str, int] = {}
+    for name in sorted(os.listdir(STATS_DIR)):
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(STATS_DIR, name), "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            total_jobs += int(d.get("jobs") or 0)
+            total_tok += int(d.get("saved_tokens") or 0)
+            total_turns += int(d.get("saved_turns") or 0)
+            for bk, tok in (d.get("backends") or {}).items():
+                by_backend[bk] = by_backend.get(bk, 0) + int(tok or 0)
+        except Exception:
+            continue
+    print(f"All sessions: {total_jobs} job(s) | saved {_fmt_tokens(total_tok)} tokens ({total_turns} turns)")
+    for bk, tok in sorted(by_backend.items(), key=lambda kv: -kv[1]):
+        print(f"  - {bk}: {_fmt_tokens(tok)}")
     return 0
 
 
@@ -691,9 +1044,12 @@ def _cmd_config(args: List[str], cfg: Dict[str, Any]) -> int:
         if key not in DEFAULT_USER_CONFIG:
             print(f"Unknown key '{key}'. Allowed: {', '.join(DEFAULT_USER_CONFIG.keys())}", file=sys.stderr)
             return 2
+        default_v = DEFAULT_USER_CONFIG[key]
         val: Any = raw_val
-        if isinstance(DEFAULT_USER_CONFIG[key], bool):
+        if isinstance(default_v, bool):
             val = raw_val.lower() in ("1", "true", "yes", "on")
+        elif isinstance(default_v, int):
+            val = int(raw_val)
         cfg[key] = val
         _save_user_config(cfg)
         print(f"Updated {key} = {val!r} in {CONFIG_PATH}")
@@ -706,47 +1062,44 @@ def main(argv: Optional[List[str]] = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     cfg = _load_user_config()
 
-    # Subcommand shortcuts: watch, status, clean, config
-    if raw_argv and raw_argv[0] == "watch":
-        return _cmd_watch(raw_argv[1] if len(raw_argv) > 1 else None, cfg)
-    if raw_argv and raw_argv[0] == "status":
-        return _cmd_status()
-    if raw_argv and raw_argv[0] == "clean":
-        return _cmd_clean()
-    if raw_argv and raw_argv[0] == "config":
-        return _cmd_config(raw_argv[1:], cfg)
+    if raw_argv:
+        sub = raw_argv[0]
+        if sub == "watch":
+            return _cmd_watch(raw_argv[1] if len(raw_argv) > 1 else None, cfg)
+        if sub in ("status", "ps"):
+            return _cmd_status()
+        if sub == "clean":
+            return _cmd_clean()
+        if sub == "kill":
+            return _cmd_kill(raw_argv[1] if len(raw_argv) > 1 else "")
+        if sub == "stats":
+            return _cmd_stats(raw_argv[1:])
+        if sub == "session":
+            return _cmd_session(raw_argv[1:])
+        if sub == "config":
+            return _cmd_config(raw_argv[1:], cfg)
 
     parser = argparse.ArgumentParser(
         prog="agy-worker",
-        description="Dispatch tasks to local Devin / Codex / Claude CLI with bypass mode, AGY-Hud telemetry, and live watch.",
+        description="Dispatch tasks to local Devin / Codex / Claude CLI with live probe, anti-hang watchdog, and AGY-Hud telemetry.",
     )
     parser.add_argument("--task", "-t", help="Short label shown in AGY-Hud")
     parser.add_argument("--prompt", "-p", help="Inline prompt text")
     parser.add_argument("--prompt-file", "-f", help="Path to a prompt/spec file")
-    parser.add_argument(
-        "--backend",
-        "-b",
-        choices=["devin", "codex", "claude"],
-        help="Worker CLI backend (default: inferred from --model or config defaultBackend)",
-    )
-    parser.add_argument(
-        "--model",
-        "-m",
-        help="Model slug (e.g. swe-2-1-high, swe-2-1-xhigh, swe-2-1-max, codex, claude, claude:sonnet, codex:o3)",
-    )
-    parser.add_argument(
-        "--mode",
-        choices=["auto", "accept-edits", "smart", "dangerous"],
-        help="Override permission mode (default: dangerous when bypass is active)",
-    )
+    parser.add_argument("--backend", "-b", choices=["devin", "codex", "claude"], help="Worker CLI backend")
+    parser.add_argument("--model", "-m", help="Model slug (default: swe-2-1-max)")
+    parser.add_argument("--mode", choices=["auto", "accept-edits", "smart", "dangerous"], help="Permission mode")
     parser.add_argument("--cwd", default=os.getcwd(), help="Working directory")
     parser.add_argument("--verbosity", type=int, default=1, choices=[0, 1, 2, 3], help="Devin verbosity (default: 1)")
+    parser.add_argument("--idle-timeout", type=int, help="Idle/hang timeout in seconds (0=disable)")
+    parser.add_argument("--timeout", type=int, help="Hard max runtime in seconds (0=disable)")
     parser.add_argument("--no-bypass", action="store_true", help="Disable bypass startup for this run")
     parser.add_argument("--sandbox", action="store_true", help="Enable Devin --sandbox for this run")
-    parser.add_argument("--no-sandbox", action="store_true", help="Keep sandbox disabled (default in bypass mode)")
-    parser.add_argument("--allow-paid", action="store_true", help="Allow paid Devin models (e.g. -lightning, Claude/GPT via Devin)")
-    parser.add_argument("--watch", action="store_true", help="Pop open a live terminal window immediately on start")
-    parser.add_argument("--tail-lines", type=int, default=35, help="Max final output lines returned to stdout (default: 35)")
+    parser.add_argument("--no-sandbox", action="store_true", help="Keep sandbox disabled")
+    parser.add_argument("--allow-paid", action="store_true", help="Allow paid Devin models")
+    parser.add_argument("--force", action="store_true", help="Bypass per-session solo mode guard")
+    parser.add_argument("--watch", action="store_true", help="Pop open live terminal window on start")
+    parser.add_argument("--tail-lines", type=int, default=35, help="Max final output lines to stdout (default: 35)")
     parser.add_argument("--status", action="store_true", help="Show active/recent workers and exit")
     parser.add_argument("--clean", action="store_true", help="Clean stale worker state files and exit")
     args = parser.parse_args(raw_argv)
@@ -757,25 +1110,37 @@ def main(argv: Optional[List[str]] = None) -> int:
         return _cmd_clean()
 
     if not args.prompt and not args.prompt_file:
-        parser.error("Provide --prompt/-p or --prompt-file/-f (or subcommand: watch | status | clean | config)")
+        parser.error("Provide --prompt/-p or --prompt-file/-f (or subcommand: ps | kill | watch | session | stats | config | clean)")
     if args.prompt and args.prompt_file:
         parser.error("Provide only one of --prompt/-p or --prompt-file/-f")
 
+    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    session_mode = _load_session_mode(conv_id)
+    if session_mode.get("mode") == "solo" and not args.force:
+        print(
+            "Error: current session is in SOLO mode (main agent full ownership).\n"
+            "Run 'agy-worker session set auto' to re-enable worker delegation, or pass --force.",
+            file=sys.stderr,
+        )
+        return 3
+
     try:
-        backend, model = _resolve_backend_and_model(args.backend, args.model, cfg)
+        backend, model = _resolve_backend_and_model(args.backend, args.model, cfg, session_mode)
     except ValueError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
     bypass = bool(cfg.get("bypass", True)) and not args.no_bypass
     sandbox = bool(args.sandbox) and not args.no_sandbox
+    idle_timeout = int(args.idle_timeout) if args.idle_timeout is not None else int(cfg.get("idleTimeout", 180))
+    max_timeout = int(args.timeout) if args.timeout is not None else int(cfg.get("maxTimeout", 900))
 
     if backend == "devin" and cfg.get("freeOnlyOnDevin", True) and not args.allow_paid:
         if model.lower() not in DEVIN_FREE_MODELS:
             print(
                 f"Error: Devin model '{model}' is not in the free SWE-2.1/SWE-2 whitelist.\n"
                 f"Free models: swe-2-1-low, swe-2-1-medium, swe-2-1-high, swe-2-1-xhigh, swe-2-1-max.\n"
-                f"Pass --allow-paid to use paid Devin models, or use --backend codex / --backend claude for local CLIs.",
+                f"Pass --allow-paid to use paid Devin models, or --backend codex / --backend claude.",
                 file=sys.stderr,
             )
             return 2
@@ -822,7 +1187,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     latest_watch_link = os.path.join(LOG_DIR, "watch-latest.command")
 
     _write_watch_launcher(watch_path, log_path, backend, model, task_label, cwd)
-
     for link_path, target_path in ((latest_log_link, log_path), (latest_watch_link, watch_path)):
         try:
             if os.path.islink(link_path) or os.path.exists(link_path):
@@ -833,26 +1197,54 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     before_files = _git_changed_files(cwd)
     started_at = time.time()
-    conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+    orig_ppid = os.getppid()
 
     state: Dict[str, Any] = {
         "id": job_id,
         "pid": os.getpid(),
         "child_pid": None,
+        "pgid": None,
         "conversation_id": conv_id,
         "backend": backend,
         "model": model,
         "task": task_label,
         "cwd": cwd,
         "status": "running",
+        "kill_reason": "",
         "started_at": started_at,
         "finished_at": None,
         "exit_code": None,
+        "idle_seconds": 0,
+        "current_action": "",
+        "live_tokens": 0,
         "log_file": log_path,
         "watch_cmd": watch_path,
         "watch_url": "",
         "changed_files": 0,
+        "tokens_saved": 0,
     }
+    live_ctx: Dict[str, Any] = {
+        "steps": [],
+        "files": [],
+        "turns": 0,
+        "devin_sid": None,
+        "last_activity_ts": started_at,
+        "kill_requested": False,
+        "kill_reason": "",
+    }
+    log_lock = threading.Lock()
+    child_holder: List[Optional[subprocess.Popen[str]]] = [None]
+    stop_probe = threading.Event()
+
+    def _request_kill(reason: str) -> None:
+        if live_ctx["kill_requested"]:
+            return
+        live_ctx["kill_requested"] = True
+        live_ctx["kill_reason"] = reason
+        state["kill_reason"] = reason
+        ch = child_holder[0]
+        if ch and ch.poll() is None:
+            _kill_process_group(ch.pid, grace_sec=3.0)
 
     watch_server, watch_url = _start_watch_server(
         watch_path=watch_path,
@@ -862,6 +1254,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         task_label=task_label,
         terminal_pref=str(cfg.get("terminal") or "auto"),
         state_ref=state,
+        live_ctx=live_ctx,
+        kill_callback=_request_kill,
     )
     state["watch_url"] = watch_url
     _atomic_write_json(state_path, state)
@@ -869,17 +1263,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.watch or cfg.get("autoWatchPopup", False):
         _open_watch_terminal(watch_path, str(cfg.get("terminal") or "auto"))
 
-    child: Optional[subprocess.Popen[str]] = None
-
     def _handle_sig(signum: int, _frame: Any) -> None:
-        if child and child.poll() is None:
-            try:
-                child.terminate()
-            except OSError:
-                pass
-        state["status"] = "failed"
+        _request_kill(f"signal {signum}")
+        state["status"] = "killed"
         state["finished_at"] = time.time()
         state["exit_code"] = 128 + signum
+        state["watch_url"] = ""
         try:
             _atomic_write_json(state_path, state)
         except Exception:
@@ -891,12 +1280,93 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     collected_lines: List[str] = []
     exit_code = 1
-    try:
-        with open(log_path, "w", encoding="utf-8", buffering=1) as log_fh:
-            log_fh.write(
-                f"# agy-worker job={job_id} backend={backend} model={model} bypass={bypass} cwd={cwd}\n"
-            )
-            log_fh.write(f"# task={task_label}\n\n")
+
+    with open(log_path, "w", encoding="utf-8", buffering=1) as log_fh:
+        log_fh.write(
+            f"# agy-worker job={job_id} backend={backend} model={model} bypass={bypass} "
+            f"idle_timeout={idle_timeout}s max_timeout={max_timeout}s cwd={cwd}\n"
+        )
+        log_fh.write(f"# task={task_label}\n")
+        if watch_url:
+            log_fh.write(f"# live_watch={watch_url}\n")
+        log_fh.write("\n")
+
+        def _append_log(line: str) -> None:
+            with log_lock:
+                try:
+                    log_fh.write(line)
+                except Exception:
+                    pass
+
+        def _probe_and_watchdog() -> None:
+            seen_tc_ids: set[str] = set()
+            seen_turns = 0
+            tick_idx = 0
+            while not stop_probe.wait(1.5):
+                now = time.time()
+                tick_idx += 1
+
+                # Parent-death orphan guard
+                if orig_ppid > 1 and os.getppid() == 1:
+                    _append_log(f"[{time.strftime('%H:%M:%S')}] [watchdog] parent process exited — terminating worker group\n")
+                    _request_kill("parent exited (orphan guard)")
+                    return
+
+                if backend == "devin":
+                    probe = _probe_devin_live(cwd, model, started_at, cached_sid=live_ctx.get("devin_sid"))
+                    if probe:
+                        live_ctx["devin_sid"] = probe["session_id"]
+                        db_act = float(probe.get("last_activity_at") or 0.0)
+                        if db_act > float(live_ctx["last_activity_ts"]):
+                            live_ctx["last_activity_ts"] = db_act
+                        for ev in probe.get("tool_events") or []:
+                            if ev["id"] not in seen_tc_ids:
+                                seen_tc_ids.add(ev["id"])
+                                ts_str = time.strftime("%H:%M:%S")
+                                live_ctx["steps"].append({"ts": ts_str, "kind": ev["kind"], "title": ev["title"]})
+                                live_ctx["last_activity_ts"] = max(float(live_ctx["last_activity_ts"]), now)
+                                state["current_action"] = ev["title"][:44]
+                                _append_log(f"[{ts_str}] ▸ [{ev['kind']}] {ev['title']}\n")
+                        turns = int(probe.get("turns") or 0)
+                        tot_tok = int(probe.get("total_tokens") or 0)
+                        state["live_tokens"] = tot_tok
+                        live_ctx["turns"] = turns
+                        if turns > seen_turns:
+                            seen_turns = turns
+                            ts_str = time.strftime("%H:%M:%S")
+                            live_ctx["steps"].append(
+                                {"ts": ts_str, "kind": "turn", "title": f"Turn {turns} completed ({_fmt_tokens(tot_tok)} tok)"}
+                            )
+                            live_ctx["last_activity_ts"] = max(float(live_ctx["last_activity_ts"]), now)
+                            _append_log(f"[{ts_str}] 💬 Turn {turns} ({_fmt_tokens(tot_tok)} tok)\n")
+
+                if tick_idx % 3 == 0:
+                    gfiles = _git_status_lines(cwd)
+                    if gfiles is not None:
+                        live_ctx["files"] = gfiles
+
+                idle_sec = max(0.0, now - float(live_ctx["last_activity_ts"]))
+                elapsed = max(0.0, now - started_at)
+                state["idle_seconds"] = int(idle_sec)
+                try:
+                    _atomic_write_json(state_path, state)
+                except Exception:
+                    pass
+
+                if idle_timeout > 0 and idle_sec >= idle_timeout:
+                    msg = f"idle timeout ({int(idle_sec)}s without activity)"
+                    _append_log(f"\n[{time.strftime('%H:%M:%S')}] [watchdog] {msg} — killing process group\n")
+                    _request_kill(msg)
+                    return
+
+                if max_timeout > 0 and elapsed >= max_timeout:
+                    msg = f"max timeout ({int(elapsed)}s)"
+                    _append_log(f"\n[{time.strftime('%H:%M:%S')}] [watchdog] {msg} — killing process group\n")
+                    _request_kill(msg)
+                    return
+
+        probe_thread = threading.Thread(target=_probe_and_watchdog, daemon=True)
+        try:
             child = subprocess.Popen(
                 cmd,
                 cwd=cwd,
@@ -905,9 +1375,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 stderr=subprocess.STDOUT,
                 text=True,
                 bufsize=1,
+                start_new_session=True,
             )
+            child_holder[0] = child
             state["child_pid"] = child.pid
+            state["pgid"] = child.pid
             _atomic_write_json(state_path, state)
+            probe_thread.start()
 
             if stdin_text is not None and child.stdin is not None:
                 child.stdin.write(stdin_text)
@@ -915,14 +1389,25 @@ def main(argv: Optional[List[str]] = None) -> int:
 
             assert child.stdout is not None
             for raw_line in child.stdout:
-                log_fh.write(raw_line)
+                _append_log(raw_line)
                 clean = ANSI_RE.sub("", raw_line).rstrip("\r\n")
                 if clean.strip():
+                    live_ctx["last_activity_ts"] = time.time()
                     collected_lines.append(clean)
+                    if backend != "devin":
+                        ts_str = time.strftime("%H:%M:%S")
+                        live_ctx["steps"].append({"ts": ts_str, "kind": backend, "title": clean[:120]})
+                        state["current_action"] = clean[:44]
             exit_code = child.wait()
-    except Exception as exc:
-        exit_code = 1
-        collected_lines.append(f"[agy-worker error] {exc}")
+        except Exception as exc:
+            exit_code = 1
+            collected_lines.append(f"[agy-worker error] {exc}")
+        finally:
+            stop_probe.set()
+            probe_thread.join(timeout=1.0)
+            ch = child_holder[0]
+            if ch and ch.poll() is None:
+                _kill_process_group(ch.pid, grace_sec=2.0)
 
     finished_at = time.time()
     after_files = _git_changed_files(cwd)
@@ -944,18 +1429,31 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
 
     usage: Dict[str, Any] = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "exact": False}
-    if exit_code == 0:
-        measured = _measure_devin_tokens(cwd, model, started_at) if backend == "devin" else None
-        usage = measured or _estimate_fallback_tokens(prompt_bytes, log_path, cwd)
+    if exit_code == 0 and not live_ctx["kill_requested"]:
+        measured = _probe_devin_live(cwd, model, started_at, cached_sid=live_ctx.get("devin_sid")) if backend == "devin" else None
+        if measured and measured.get("total_tokens", 0) > 0:
+            usage = measured
+        else:
+            usage = _estimate_fallback_tokens(prompt_bytes, log_path, cwd)
         _record_session_savings(conv_id, cwd, backend, model, usage)
 
-    state["status"] = "done" if exit_code == 0 else "failed"
+    kill_reason = str(live_ctx.get("kill_reason") or "")
+    if kill_reason:
+        final_status = "timeout" if "timeout" in kill_reason else "killed"
+        if exit_code == 0:
+            exit_code = 124 if final_status == "timeout" else 137
+    else:
+        final_status = "done" if exit_code == 0 else "failed"
+
+    state["status"] = final_status
+    state["kill_reason"] = kill_reason
     state["finished_at"] = finished_at
     state["exit_code"] = exit_code
     state["changed_files"] = changed_count
     state["tokens_saved"] = int(usage.get("total_tokens") or 0)
     state["watch_url"] = ""
     _atomic_write_json(state_path, state)
+
     if watch_server is not None:
         try:
             watch_server.shutdown()
@@ -964,15 +1462,24 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
 
     elapsed_str = _fmt_elapsed(finished_at - started_at)
-    status_word = "DONE" if exit_code == 0 else f"FAILED (exit {exit_code})"
+    if final_status == "done":
+        status_word = "DONE"
+    elif final_status == "timeout":
+        status_word = f"TIMEOUT ({kill_reason})"
+    elif final_status == "killed":
+        status_word = f"KILLED ({kill_reason})"
+    else:
+        status_word = f"FAILED (exit {exit_code})"
+
     tok_info = (
         f" | saved={_fmt_tokens(usage['total_tokens'])} ({usage['turns']} turns)"
         if usage.get("total_tokens", 0) > 0
         else ""
     )
+    last_step = f" | last_action={state['current_action']}" if (final_status != "done" and state.get("current_action")) else ""
     print(
         f"[agy-worker] {status_word} | backend={backend} | model={model} | task={task_label} "
-        f"| elapsed={elapsed_str} | changed_files={changed_count}{tok_info}"
+        f"| elapsed={elapsed_str} | changed_files={changed_count}{tok_info}{last_step}"
     )
     print(f"[agy-worker] watch: {watch_path} | log: {log_path}")
 

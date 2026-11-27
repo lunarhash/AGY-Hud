@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.3.0 (2026-11-27)
+
+### New Features
+- **Live Devin Execution Probe & Interactive Monitoring Dashboard**: `agy-worker` now polls Devin's local SQLite `sessions.db` every 1.5s (read-only indexed lookup) to stream every live tool call (`tool_call_state`), turn progress, live token count, and `git status` file list directly into both the `.log` file (so `tail -f` terminal shows real-time steps!) and the upgraded dark web dashboard (`http://127.0.0.1:<port>`), complete with heartbeat status, stall alerts, and a one-click **`[终止任务]`** kill button.
+- **4-Layer Anti-Hang & Zombie Process Protection**:
+  - Isolated process groups (`start_new_session=True` + `os.killpg` SIGTERM -> 3s -> SIGKILL) so child/grandchild processes (`devin acp`, test runners) never leak as orphans.
+  - Dual watchdog: `idleTimeout` (default `180s` of zero activity) + `maxTimeout` (default `900s` hard cap), plus live stall warning (`⚠ idle 1m15s` / `⚠ 停滞`) after 60s.
+  - Parent-death orphan guard: automatically reaps worker process group if parent terminal/agent crashes.
+  - CLI management: `agy-worker ps`, `agy-worker kill <job_id|all>`, and `agy-worker stats`.
+- **Persistent Per-Session Modes & Worker Intervention Ratio (`⚡ W:46% (-82k)`)**:
+  - Configure per-session delegation strategy (`agy-worker session set solo|auto|heavy [--backend codex|claude] [--model ...]`) without mutating global defaults; persists across `/compact` and renders crisp badges (`🔒 Solo`, `🔥 W:heavy`, `📌 W:codex`) directly in AGY-Hud.
+  - Displays live Worker intervention ratio & saved tokens (`⚡ W:46% (-82k)` / `⚡ W:46% (省82k)`) plus active worker tool step (`· Edit index.html`) in AGY-Hud.
+
+---
+
 ## v1.2.2 (2026-11-27)
 
 ### New Features

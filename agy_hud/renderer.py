@@ -13,6 +13,7 @@ from .devin_info import (
     format_devin_compact_badge,
     format_devin_line,
     get_devin_workers,
+    get_session_worker_mode,
     get_session_worker_savings,
 )
 from .git_info import get_git_status
@@ -519,9 +520,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             effort = m_paren.group(1).lower()
         model_name = model_name[: m_paren.start()].strip()
 
-    # Optional worker savings lookup (fast <0.1ms stat check when no worker used)
+    # Optional worker savings & per-session mode lookup (<0.1ms stat check when unused)
     hud_conv_id = extract_conversation_id(data)
     worker_scope = str(disp.get("workerScope") or "session")
+    session_wmode = get_session_worker_mode(CACHE_DIR, conversation_id=hud_conv_id)
     worker_savings = (
         get_session_worker_savings(CACHE_DIR, conversation_id=hud_conv_id, scope=worker_scope)
         if disp.get("showSavings", True)
@@ -620,6 +622,19 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             t_word = tr["tasks"] if task_count != 1 else tr["task"]
             line1_parts.append(f"{warn}⚙ {task_count} {t_word}{rst}")
 
+    # Per-session worker mode badge (only shown when non-default so auto stays clean)
+    w_mode = session_wmode.get("mode", "auto")
+    w_pin = session_wmode.get("model") or session_wmode.get("backend")
+    if w_mode == "solo":
+        solo_lbl = "全权" if lang in ("zh", "zh-tw") else "Solo"
+        line1_parts.append(f"{warn}🔒 {solo_lbl}{rst}")
+    elif w_mode == "heavy":
+        heavy_lbl = "W:省流" if lang in ("zh", "zh-tw") else "W:heavy"
+        line1_parts.append(f"{sec}🔥 {heavy_lbl}{rst}")
+    elif w_pin:
+        line1_parts.append(f"{acc}📌 W:{w_pin}{rst}")
+
+    # Worker intervention ratio & saved tokens badge
     if saved_tokens > 0:
         cw_pre = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
         main_tokens = int(tx_info.get("total_tokens") or 0)
@@ -630,9 +645,12 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         denom = main_tokens + saved_tokens
         saved_pct = (saved_tokens / denom) * 100.0 if denom > 0 else 100.0
         saved_pct = max(0.1, min(99.9, saved_pct))
-        saved_lbl = tr.get("saved", "saved")
-        sp = "" if lang in ("zh", "zh-tw") else " "
-        line1_parts.append(f"{ok}⚡ {saved_lbl}{sp}{fmt_tokens(saved_tokens)} ({saved_pct:.0f}%){rst}")
+        jobs_cnt = int(worker_savings.get("jobs") or 0)
+        if cfg.get("preset") == "full" and jobs_cnt > 0:
+            line1_parts.append(f"{ok}⚡ W:{saved_pct:.0f}% · {jobs_cnt}j · -{fmt_tokens(saved_tokens)}{rst}")
+        else:
+            tok_tag = f"省{fmt_tokens(saved_tokens)}" if lang in ("zh", "zh-tw") else f"-{fmt_tokens(saved_tokens)}"
+            line1_parts.append(f"{ok}⚡ W:{saved_pct:.0f}% ({tok_tag}){rst}")
 
     if is_working:
         line1_parts.append(f"{ok}● {agent_state}{rst}")
@@ -826,7 +844,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         out_lines.append(sep.join(activity_parts))
 
     if devin_workers:
-        devin_line = format_devin_line(devin_workers, pal, term_width=term_width)
+        devin_line = format_devin_line(devin_workers, pal, term_width=term_width, lang=lang)
         if devin_line:
             out_lines.append(devin_line)
 

@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.2.2-38bdf8?style=flat-square" alt="Version v1.2.2" />
+  <img src="https://img.shields.io/badge/version-v1.3.0-38bdf8?style=flat-square" alt="Version v1.3.0" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -61,10 +61,12 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h ██████
 - **Built-in Multi-Backend Worker Delegation (`agy-worker` + Live `[围观]` Watch)**: Offload mechanical tasks to local Devin (free `swe-2-1-high`/`xhigh`/`max`), Codex, or Claude Code CLIs in bypass mode, watch live progress directly inside AGY-Hud with Cmd+Click `[围观]` terminal pop-out (or `agy-worker watch`), and toggle full-ownership per session anytime (`这个会话你全权做` / `/agy-worker off`).
 
 ```text
-⚙ Devin [swe-2-1-max] ◓ 批量重构 API 层 (35s) http://127.0.0.1:54321
+[Gemini 4 Carbon · high] Ultra │ auto │ ~/project │ ⚡ W:46% (-82k)
+Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
+⚙ Devin [swe-2-1-max] ◓ 批量重构 API 层 · Edit routes.ts (35s) http://127.0.0.1:54321
 ```
 
-> **Quick Worker Controls**: `agy-worker config show` · `agy-worker config set defaultModel swe-2-1-max` · `agy-worker watch` · `agy plugin disable agy-hud` (global) · say `"这个会话你全权做"` or `/agy-worker off` (current session only).
+> **Quick Worker Controls**: `agy-worker session set solo|auto|heavy` (per-session) · `agy-worker ps` · `agy-worker kill <id|all>` · `agy-worker stats` · `agy-worker watch` · `agy-worker config show` (`idleTimeout=180s`, `maxTimeout=900s`).
 
 ---
 

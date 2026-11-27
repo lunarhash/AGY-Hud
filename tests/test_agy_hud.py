@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.2.2")
+        self.assertEqual(__version__, "1.3.0")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -186,13 +186,16 @@ class TestAGYHud(unittest.TestCase):
             self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="session")), 0)
             self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="all")), 1)
 
-    def test_token_savings_badge_and_percentage(self) -> None:
+    def test_token_savings_badge_and_session_modes(self) -> None:
         import agy_hud.renderer as renderer_mod
+        from agy_hud.devin_info import format_devin_line
 
         conv_id = "22222222-3333-4444-5555-666666666666"
         with tempfile.TemporaryDirectory() as tmp_cache:
             sdir = os.path.join(tmp_cache, "agy-workers-stats")
+            mdir = os.path.join(tmp_cache, "agy-session-modes")
             os.makedirs(sdir, exist_ok=True)
+            os.makedirs(mdir, exist_ok=True)
             with open(os.path.join(sdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
                 json.dump({"conversation_id": conv_id, "jobs": 2, "saved_tokens": 100000, "saved_turns": 5}, fh)
 
@@ -201,19 +204,60 @@ class TestAGYHud(unittest.TestCase):
             try:
                 state = copy.deepcopy(self.sample_state)
                 state["conversation_id"] = conv_id
-                # 100k main tokens + 100k saved tokens -> 50% saved
+                # 100k main tokens + 100k saved tokens -> 50% worker intervention ratio
                 state["context_window"] = {"total_input_tokens": 90000, "total_output_tokens": 10000, "context_window_size": 1048576, "used_percentage": 10.0}
+
                 cfg_en = copy.deepcopy(DEFAULT_CONFIG)
                 cfg_en["language"] = "en"
                 out_en = strip_ansi(render_hud(state, cfg_en))
-                self.assertIn("⚡ saved 100k (50%)", out_en)
+                self.assertIn("⚡ W:50% (-100k)", out_en)
 
                 cfg_zh = copy.deepcopy(DEFAULT_CONFIG)
                 cfg_zh["language"] = "zh"
                 out_zh = strip_ansi(render_hud(state, cfg_zh))
-                self.assertIn("⚡ 省100k (50%)", out_zh)
+                self.assertIn("⚡ W:50% (省100k)", out_zh)
+
+                # Solo session mode badge
+                with open(os.path.join(mdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"mode": "solo", "backend": "", "model": ""}, fh)
+                self.assertIn("🔒 Solo", strip_ansi(render_hud(state, cfg_en)))
+                self.assertIn("🔒 全权", strip_ansi(render_hud(state, cfg_zh)))
+
+                # Heavy session mode badge
+                with open(os.path.join(mdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"mode": "heavy", "backend": "", "model": ""}, fh)
+                self.assertIn("🔥 W:heavy", strip_ansi(render_hud(state, cfg_en)))
+
+                # Pinned backend mode badge
+                with open(os.path.join(mdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"mode": "auto", "backend": "codex", "model": ""}, fh)
+                self.assertIn("📌 W:codex", strip_ansi(render_hud(state, cfg_en)))
             finally:
                 renderer_mod.CACHE_DIR = orig_cache
+
+        # Live step + stall warning rendering
+        pal = THEMES["default"]
+        stalled_worker = [
+            {
+                "id": "w1",
+                "backend": "devin",
+                "model": "swe-2-1-max",
+                "task": "写番茄钟页面",
+                "status": "running",
+                "elapsed": 125.0,
+                "idle_seconds": 75,
+                "current_action": "Edit index.html",
+                "changed_files": 0,
+                "tokens_saved": 0,
+                "exit_code": None,
+                "watch_url": "http://127.0.0.1:54321",
+            }
+        ]
+        plain_en = strip_ansi(format_devin_line(stalled_worker, pal, term_width=120, lang="en"))
+        self.assertIn("· Edit index.html", plain_en)
+        self.assertIn("⚠ idle 1m15s", plain_en)
+        plain_zh = strip_ansi(format_devin_line(stalled_worker, pal, term_width=120, lang="zh"))
+        self.assertIn("⚠ 停滞 1m15s", plain_zh)
 
 
 if __name__ == "__main__":

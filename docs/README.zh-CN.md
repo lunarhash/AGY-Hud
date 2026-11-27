@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.2.2-38bdf8?style=flat-square" alt="Version v1.2.2" />
+  <img src="https://img.shields.io/badge/version-v1.3.0-38bdf8?style=flat-square" alt="Version v1.3.0" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -61,10 +61,12 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h ██████
 - **内置多后端粗活派单引擎 (`agy-worker` + 状态栏 `[围观]` 点击弹终端)**：自动将大批量 CRUD、单测、迁移与批量修错卸载到本机 **Devin（免费 `swe-2-1-high`/`xhigh`/`max`，默认 Bypass 启动 + 付费模型防呆锁）**、**Codex** 或 **Claude Code** CLI；状态栏实时显示进度，**Cmd+Click `[围观]`**（或 `agy-worker watch`）即刻弹出独立终端盯屏；默认全局会话开启，任意对话说一句“**这个会话你全权做**”或 `/agy-worker off` 即可单会话关闭。
 
 ```text
-⚙ Devin [swe-2-1-max] ◓ 批量重构 API 层 (35s) http://127.0.0.1:54321
+[Gemini 4 Carbon · high] Ultra │ auto │ ~/project │ ⚡ W:46% (省82k)
+Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
+⚙ Devin [swe-2-1-max] ◓ 批量重构 API 层 · Edit routes.ts (35s) http://127.0.0.1:54321
 ```
 
-> **常用指令**：`agy-worker config show` · `agy-worker config set defaultModel swe-2-1-max` · `agy-worker watch` · 对话里说 `这个会话你全权做`（单会话关闭）/ `用 codex 写这批接口` / `用 claude 补单测`。
+> **常用指令**：`agy-worker session set solo|auto|heavy`（单会话切换全权/默认/重度省流）· `agy-worker ps` · `agy-worker kill <id|all>` · `agy-worker stats` · `agy-worker watch`（内置 180s 卡死自动强杀 + 独立进程组防孤儿进程）。
 
 ---
 

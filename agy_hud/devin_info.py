@@ -1,4 +1,4 @@
-"""Live AGY Worker (Devin / Codex / Claude) status reader & clickable HUD formatter."""
+"""Live AGY Worker (Devin / Codex / Claude) status reader, session mode & HUD formatter."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from typing import Any, Dict, List
 
 SPINNER_FRAMES = ("◐", "◓", "◑", "◒")
 DONE_TTL_SECONDS = 15.0
+STALL_WARN_SECONDS = 60
 
 BACKEND_LABELS = {
     "devin": "Devin",
@@ -89,18 +90,35 @@ def _same_or_child_dir(worker_cwd: str, hud_cwd: str) -> bool:
         return worker_cwd == hud_cwd
 
 
+def get_session_worker_mode(cache_dir: str, conversation_id: str = "") -> Dict[str, str]:
+    """Read per-session worker mode (`auto` | `solo` | `heavy`, optional backend/model pin)."""
+    default = {"mode": "auto", "backend": "", "model": ""}
+    if not conversation_id:
+        return default
+    p = os.path.join(cache_dir, "agy-session-modes", f"{conversation_id}.json")
+    if not os.path.isfile(p):
+        return default
+    try:
+        with open(p, "r", encoding="utf-8") as fh:
+            d = json.load(fh)
+        if isinstance(d, dict):
+            return {
+                "mode": str(d.get("mode") or "auto").strip().lower(),
+                "backend": str(d.get("backend") or "").strip().lower(),
+                "model": str(d.get("model") or "").strip(),
+            }
+    except Exception:
+        pass
+    return default
+
+
 def get_devin_workers(
     cache_dir: str,
     conversation_id: str = "",
     cwd: str = "",
     scope: str = "session",
 ) -> List[Dict[str, Any]]:
-    """Return active running and recently finished (<=15s) AGY workers.
-
-    By default (`scope="session"`), isolates workers to the current Antigravity
-    conversation ID so workers launched in other sessions never bleed into this
-    HUD. Set `display.workerScope = "all"` to monitor all sessions globally.
-    """
+    """Return active running and recently finished (<=15s) AGY workers."""
     now = time.time()
     active: List[Dict[str, Any]] = []
     scope_mode = (scope or "session").strip().lower()
@@ -148,7 +166,6 @@ def get_devin_workers(
                     continue
                 elapsed = max(0.0, fin_ts - started_at)
 
-            # Session isolation filter
             w_conv = str(data.get("conversation_id") or "").strip()
             w_cwd = str(data.get("cwd") or "").strip()
             if scope_mode != "all":
@@ -172,7 +189,10 @@ def get_devin_workers(
                     "model": str(data.get("model") or "swe-2.1"),
                     "task": str(data.get("task") or "task"),
                     "status": status,
+                    "kill_reason": str(data.get("kill_reason") or ""),
                     "elapsed": elapsed,
+                    "idle_seconds": int(data.get("idle_seconds") or 0),
+                    "current_action": str(data.get("current_action") or "").strip(),
                     "started_at": started_at,
                     "exit_code": data.get("exit_code"),
                     "changed_files": int(data.get("changed_files") or 0),
@@ -235,7 +255,6 @@ def get_session_worker_savings(
 
 
 def format_devin_compact_badge(workers: List[Dict[str, Any]], pal: Dict[str, str]) -> str:
-    """Short badge for compact single-line HUD layout."""
     if not workers:
         return ""
     rst = pal["reset"]
@@ -253,7 +272,7 @@ def format_devin_compact_badge(workers: List[Dict[str, Any]], pal: Dict[str, str
         suffix = f" ×{len(running)}" if len(running) > 1 else ""
         return f"{acc}⚙ {label}{rst} {warn}{spin}{suffix}{rst}"
 
-    failed = [w for w in workers if w["status"] == "failed"]
+    failed = [w for w in workers if w["status"] in ("failed", "timeout", "killed")]
     if failed:
         return f"{acc}⚙ {label}{rst} {crit}✗{rst}"
     return f"{acc}⚙ {label}{rst} {ok}✓{rst}"
@@ -263,8 +282,9 @@ def format_devin_line(
     workers: List[Dict[str, Any]],
     pal: Dict[str, str],
     term_width: int = 100,
+    lang: str = "en",
 ) -> str:
-    """Render a dedicated, theme-matched worker status line with plain clickable URLs."""
+    """Render a dedicated, theme-matched worker row with live step, stall warning & clickable URL."""
     if not workers:
         return ""
 
@@ -279,6 +299,7 @@ def format_devin_line(
     crit = pal["crit"]
 
     spin = SPINNER_FRAMES[int(time.time() * 3) % len(SPINNER_FRAMES)]
+    is_zh = lang in ("zh", "zh-tw")
 
     pairs = {(w.get("backend", "devin"), w["model"]) for w in workers}
     backends = {w.get("backend", "devin") for w in workers}
@@ -308,7 +329,7 @@ def format_devin_line(
     has_url = any(w.get("watch_url") for w in shown)
     url_budget = 24 if (has_url and len(shown) == 1) else (16 if has_url else 0)
     avail = max(term_width - 34 - url_budget, 24)
-    per_task_cols = max(10, min(28, (avail // max(1, len(shown))) - 8))
+    per_task_cols = max(10, min(26, (avail // max(1, len(shown))) - 8))
 
     items: List[str] = []
     for w in shown:
@@ -324,9 +345,18 @@ def format_devin_line(
                 meta_parts.append(be_lbl)
         meta_parts.append(dur)
 
+        action_seg = ""
+        stall_seg = ""
         if st == "running":
             icon = f"{warn}{spin}{rst}"
             text_col = lbl
+            cur_act = w.get("current_action", "")
+            if cur_act and len(shown) == 1:
+                action_seg = f" {dim}· {_truncate_display(cur_act, 24)}{rst}"
+            idle_s = int(w.get("idle_seconds") or 0)
+            if idle_s >= STALL_WARN_SECONDS:
+                stall_lbl = "停滞" if is_zh else "idle"
+                stall_seg = f" {warn}⚠ {stall_lbl} {_fmt_elapsed(idle_s)}{rst}"
         elif st == "done":
             icon = f"{ok}✓{rst}"
             text_col = ok
@@ -335,8 +365,20 @@ def format_devin_line(
                 meta_parts.append(f"{cf}f")
             tsav = int(w.get("tokens_saved") or 0)
             if tsav > 0:
-                t_str = f"{tsav / 1_000_000:.1f}M" if tsav >= 1_000_000 else (f"{tsav / 1_000:.0f}k" if tsav >= 10_000 else f"{tsav / 1_000:.1f}k")
+                t_str = (
+                    f"{tsav / 1_000_000:.1f}M"
+                    if tsav >= 1_000_000
+                    else (f"{tsav / 1_000:.0f}k" if tsav >= 10_000 else f"{tsav / 1_000:.1f}k")
+                )
                 meta_parts.append(f"-{t_str}")
+        elif st == "timeout":
+            icon = f"{crit}⏱{rst}"
+            text_col = crit
+            meta_parts.append("timeout")
+        elif st == "killed":
+            icon = f"{crit}✗{rst}"
+            text_col = crit
+            meta_parts.append("killed")
         else:
             icon = f"{crit}✗{rst}"
             text_col = crit
@@ -347,7 +389,7 @@ def format_devin_line(
         meta = f"{dim}({' · '.join(meta_parts)}){rst}"
         watch_url = w.get("watch_url", "")
         url_part = f" {acc}{watch_url}{rst}" if watch_url else ""
-        items.append(f"{icon} {text_col}{title}{rst} {meta}{url_part}")
+        items.append(f"{icon} {text_col}{title}{rst}{action_seg} {meta}{stall_seg}{url_part}")
 
     if extra > 0:
         items.append(f"{dim}+{extra}{rst}")

@@ -1,14 +1,15 @@
-# AGY Worker Delegation Rules (Global Default + Per-Session Override)
+# AGY Worker Delegation Rules (Global Default + Persistent Per-Session Modes)
 
 Use the `agy-worker` CLI (`~/.local/bin/agy-worker`, alias `devin-worker`) to offload high-volume mechanical coding tasks to local worker CLIs while keeping architecture, frontend UI/UX, and core business logic in the main Antigravity agent.
 
 ## Session & Global Scope Control
 
-- **Global default**: Active across all sessions unless disabled in `~/.gemini/config/agy-worker.json` (`"enabled": false`) or disabled via `agy plugin disable agy-worker`.
-- **Per-session override (highest priority, never mutates global config)**:
-  - If the user says in the current conversation **"全权做" / "这个会话你全做" / "关闭 worker" / "不用外部模型" / `/agy-worker off`**, immediately disable worker delegation **for the rest of this conversation only** and execute 100% of work directly.
-  - If the user re-enables it in the same conversation (`"开启 worker"` / `/agy-worker on`), resume delegating.
-  - If the user specifies a model or backend for a task or the current session (e.g., `swe-2-1-xhigh`, `swe-2-1-max`, `codex`, `claude`, or a specific paid Devin model), honor that choice immediately.
+- **Global default**: Active across all sessions (`auto` mode) unless disabled in `~/.gemini/config/agy-worker.json` (`"enabled": false`) or via `agy plugin disable agy-hud`.
+- **Per-session persistent modes (never mutates global config, survives `/compact`, shown live in AGY-Hud)**:
+  - **"全权做" / "这个会话你全做" / "关闭 worker" / `/agy-worker off`**: Run `agy-worker session set solo` immediately so AGY-Hud shows `🔒 Solo` and `agy-worker` enforces a hard guard; do 100% of work directly for this session.
+  - **"恢复默认" / "开启 worker" / `/agy-worker on`**: Run `agy-worker session set auto`.
+  - **"重度省流" / "尽量丢给 worker"**: Run `agy-worker session set heavy` (AGY-Hud shows `🔥 W:heavy`) — offload everything except top-level architecture and bespoke frontend visual polish.
+  - **"这个会话只用 codex / claude / swe-2-1-xhigh"**: Run `agy-worker session set auto --backend codex` (or `--model swe-2-1-xhigh`) so AGY-Hud shows `📌 W:...` and all subsequent worker calls in this session use that backend/model.
 
 ## Division of Labor
 
@@ -24,26 +25,25 @@ Use the `agy-worker` CLI (`~/.local/bin/agy-worker`, alias `devin-worker`) to of
   - Large-scale mechanical refactors, codemods, i18n sweeps, data/migration scripts.
   - Bulk lint/typecheck error-fix loops across many files.
 
-## Invocation Protocol
+## Invocation & Anti-Hang Protocol
 
-Always use `agy-worker` (never raw `devin`/`codex`/`claude`) so AGY-Hud displays live status, clickable terminal live-watch (`[围观]`), and free-model guardrails work automatically:
+Always use `agy-worker` (never raw `devin`/`codex`/`claude`) so AGY-Hud displays live steps, intervention ratio & saved tokens (`⚡ W:46% (-82k)`), clickable live-watch dashboard, free-model guardrails, and the anti-hang process-group watchdog (`idleTimeout=180s`, `maxTimeout=900s`):
 
 ```bash
-# Default: Devin free swe-2-1-max (bypass startup enabled by default)
+# Default: Devin free swe-2-1-max (bypass + live probe + watchdog)
 agy-worker --task "批量生成 CRUD 接口" --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 
-# Faster / lighter free Devin tiers if requested
+# Faster / lighter free Devin tiers or local Codex / Claude CLIs
 agy-worker --task "批量修类型报错" --model swe-2-1-xhigh --cwd "<repo>" --prompt-file /tmp/worker-spec.md
-agy-worker --task "简单脚本任务" --model swe-2-1-high --cwd "<repo>" --prompt-file /tmp/worker-spec.md
-
-# Local Codex CLI or Claude Code CLI
 agy-worker --task "Codex 后端实现" --backend codex --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 agy-worker --task "Claude 代码重构" --backend claude --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 
-# Pop open a live terminal window immediately to watch
-agy-worker --watch --task "补全单测" --cwd "<repo>" --prompt-file /tmp/worker-spec.md
+# Inspect running workers / kill hung worker / view session savings stats
+agy-worker ps
+agy-worker kill <job_id|all>
+agy-worker stats
 ```
 
 - **Cost guard**: Never pass `--allow-paid` (or `-lightning` / paid Devin models) unless the user explicitly asks for that paid model.
-- **Spec quality**: Include target file paths, the reference file to imitate, strict constraints (no `any`, reuse existing helpers), and the verification command.
+- **Timeout recovery**: If a worker exits with `TIMEOUT` (code 124), inspect its `last_action` / log and either retry with a tighter scope/different model or take over directly.
 - **Always review `git diff`** after worker tasks finish before reporting done.
