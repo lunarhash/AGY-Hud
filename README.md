@@ -214,27 +214,36 @@ Delegating mechanical execution does **not** sacrifice final code quality (typic
 ### Essential `agy-worker` Commands
 
 ```bash
+# Dispatch with automated verify self-heal, path guardrails & isolated git worktree
+agy-worker --task "Backend CRUD + tests" --cwd "<repo>" --prompt-file /tmp/spec.md \
+  --allow-paths "backend/**,tests/**" --deny-paths "frontend/**,*.css" \
+  --verify "go test ./..." --verify-retries 1 --worktree
+
 # Per-session modes (isolated by conversation_id, survives /compact, never mutates global config)
 agy-worker session set solo                    # 🔒 Solo: 100% main model for this chat
 agy-worker session set heavy                   # 🔥 W:heavy: aggressive token saving
-agy-worker session set auto --backend codex    # 📌 W:codex: pin Codex for this chat
+agy-worker session set auto --backend codex    # 📌 W:codex: pin Codex (live JSONL stream)
 agy-worker session reset                       # Back to default auto
 
-# Multi-worker Hub, offline replays, live status, rollback & stats
+# Multi-worker Hub, offline replays, worktrees, rollback & stats
 agy-worker hub                                 # Single-entry web hub (live workers + replays)
 agy-worker open [job_id|latest]                # Open self-contained offline chat replay HTML
 agy-worker history                             # List recent saved replays
 agy-worker ps                                  # List active workers, PGID, step & idle time
 agy-worker kill <job_id|all>                   # Force-kill worker + entire child process group
 agy-worker undo [job_id|latest] [--dry-run]    # Revert a job's tracked & untracked file changes
+agy-worker worktree list                       # List / prune kept isolated worktrees
+agy-worker clean [--all]                       # Clean stale states & prune expired artifacts
 agy-worker stats [--all]                       # Show session or all-time saved tokens
 
 # Global worker configuration (~/.gemini/config/agy-worker.json)
 agy-worker config show
 agy-worker config set defaultModel swe-2-1-max
 agy-worker config set fallbackModels swe-2-1-xhigh,swe-2-1-high
+agy-worker config set defaultDenyPaths frontend/**,*.css
 agy-worker config set idleTimeout 180
 agy-worker config set maxTimeout 1800
+agy-worker config set retentionDays 14
 agy-worker config set notifyOnDone true
 ```
 

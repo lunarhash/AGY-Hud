@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.8.0 (2026-11-27)
+
+### Quality Gates, Streaming Parity, Parallel Isolation & Modular Architecture
+- **Automated Verification & Self-Heal Loop (`--verify` + `--verify-retries`)**: Run any test/typecheck command (`--verify "go test ./..."`, `--verify "npm test"`) automatically after the worker exits. Shows live `✅ Verify PASS` / `❌ Verify FAIL` pills in both the web monitor and AGY-Hud (`✓v` / `verify fail`); on failure, automatically feeds the error tail back to the worker to self-heal (default 1 retry, exit code `5` if still failing).
+- **Filesystem Path Guardrails (`--allow-paths` / `--deny-paths` + `defaultDenyPaths`)**: Enforces glob-based file-scope protection after execution (supporting `**`, directory prefixes like `frontend/`, and basename globs like `*.css` / `wrangler.toml`). Out-of-scope edits are automatically reverted from the pre-dispatch snapshot (or warned with `--warn-only-paths`).
+- **Codex & Claude Live JSONL Stream Parsing**: Switched Codex to `codex exec --json` and Claude Code to `claude -p --output-format stream-json --verbose` with a unified `StreamEventTracker`, bringing real-time thinking blocks, paired tool calls/outputs, turn counts, and exact token accounting to all three backends (`devin`, `codex`, `claude`).
+- **Isolated Parallel Git Worktree Execution (`--worktree` + `agy-worker worktree list|prune`)**: Run multiple workers concurrently on the same git repository without workspace collisions; clean diffs & new files are automatically applied back to the main working tree on success (falling back cleanly to preserving the worktree on patch conflict).
+- **Automatic Artifact Retention Cleanup**: Automatically prunes expired/excess offline replays, git snapshots, stale state files, and temp logs (`retentionDays: 14`, `maxReplays: 50`, `maxSnapshots: 30`), plus `agy-worker clean --all`.
+- **Modular `agy_worker/` Package Refactor & Unit Test Suite**: Split the 2,722-line `bin/agy-worker` monolith into `agy_worker/` (`config.py`, `guards.py`, `git_ops.py`, `backends.py`, `monitor.py`, `runner.py`, `cli.py`) behind a thin `bin/agy-worker` entrypoint, with 9 new dedicated unit tests (20/20 passing).
+
+---
+
 ## v1.7.0 (2026-11-27)
 
 ### Hardening & Cross-Platform Support

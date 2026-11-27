@@ -213,27 +213,36 @@ AGY-Hud 内置了 `agy-worker`（别名 `devin-worker`），让你在保持**架
 ### 常用 `agy-worker` 命令速查
 
 ```bash
+# 带自动验收自修 + 路径硬护栏 + 独立 git worktree 隔离派单
+agy-worker --task "批量生成后端 CRUD 与单测" --cwd "<repo>" --prompt-file /tmp/spec.md \
+  --allow-paths "backend/**,tests/**" --deny-paths "frontend/**,*.css" \
+  --verify "go test ./..." --verify-retries 1 --worktree
+
 # 单会话模式切换（按 conversation_id 隔离，/compact 不丢，不改全局默认）
 agy-worker session set solo                    # 🔒 全权：当前会话 100% 主模型做
 agy-worker session set heavy                   # 🔥 W:省流：重度省流模式
-agy-worker session set auto --backend codex    # 📌 W:codex：当前会话锁 Codex
+agy-worker session set auto --backend codex    # 📌 W:codex：当前会话锁 Codex（支持实时 JSONL 流）
 agy-worker session reset                       # 恢复默认 auto（状态栏显示 ⚙ W:0%）
 
-# 多任务总控台、离线回放、回滚与运维
+# 多任务总控台、离线回放、worktree、回滚与清理
 agy-worker hub                                 # 打开多任务单入口总控台（实时 + 全部历史回放）
 agy-worker open [job_id|latest]                # 浏览器打开离线单文件对话回放 HTML
 agy-worker history                             # 查看最近离线回放列表
 agy-worker ps                                  # 查看存活 worker、PGID、当前动作与静默时长
 agy-worker kill <job_id|all>                   # 强杀指定或全部 worker 及其整个子进程组
 agy-worker undo [job_id|latest] [--dry-run]    # 一键回滚该任务修改和新建的文件
+agy-worker worktree list                       # 查看 / 清理保留的隔离 worktree（worktree prune）
+agy-worker clean [--all]                       # 清理过期状态、旧回放、旧快照与临时日志
 agy-worker stats [--all]                       # 查看当前会话或全部累计省下的 Token
 
 # 全局配置（~/.gemini/config/agy-worker.json）
 agy-worker config show
 agy-worker config set defaultModel swe-2-1-max
 agy-worker config set fallbackModels swe-2-1-xhigh,swe-2-1-high
+agy-worker config set defaultDenyPaths frontend/**,*.css
 agy-worker config set idleTimeout 180
 agy-worker config set maxTimeout 1800
+agy-worker config set retentionDays 14
 agy-worker config set notifyOnDone true
 ```
 

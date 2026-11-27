@@ -33,22 +33,30 @@ Unless the user **explicitly** commands *"let Devin/Codex/Claude write this fron
 Always use `agy-worker` (never raw `devin`/`codex`/`claude`) so AGY-Hud displays live steps, intervention ratio & saved tokens (`⚡ W:46% (-82k)`), clickable live-watch chat monitor, free-model & frontend guardrails, git snapshot rollback (`agy-worker undo`), and the anti-hang watchdog:
 
 ```bash
-# Default: Devin free swe-2-1-max (bypass + live probe + watchdog + auto-fallback)
-agy-worker --task "批量生成后端 CRUD 接口" --cwd "<repo>" --prompt-file /tmp/worker-spec.md
+# Default: Devin free swe-2-1-max + automated verify self-heal + path guardrails
+agy-worker --task "批量生成后端 CRUD 接口" --cwd "<repo>" --prompt-file /tmp/worker-spec.md \
+  --allow-paths "backend/**,tests/**" --deny-paths "frontend/**,*.css,wrangler.toml" \
+  --verify "go test ./..." --verify-retries 1
 
-# Faster / lighter free Devin tiers or local Codex / Claude CLIs
+# Parallel conflict-free run inside an isolated temporary git worktree
+agy-worker --task "补全单测套件" --cwd "<repo>" --worktree --verify "pytest -q" --prompt-file /tmp/worker-spec.md
+
+# Faster / lighter free Devin tiers or local Codex / Claude CLIs (with live JSONL stream)
 agy-worker --task "批量修 TS 类型报错" --model swe-2-1-xhigh --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 agy-worker --task "Codex 后端实现" --backend codex --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 agy-worker --task "Claude 单测补全" --backend claude --cwd "<repo>" --prompt-file /tmp/worker-spec.md
 
-# Inspect, watch, rollback, or kill workers
+# Inspect, watch, rollback, worktrees, or kill workers
 agy-worker ps
 agy-worker kill <job_id|all>
 agy-worker undo [job_id|latest]
+agy-worker worktree list
 agy-worker stats
 ```
 
+- **Always use `--verify` & `--allow-paths`/`--deny-paths` on full-stack repos**: When delegating backend/test work inside a full-stack repo, pass `--deny-paths "frontend/**,*.css"` (or `--allow-paths`) so accidental out-of-scope edits are auto-reverted, and pass `--verify "<test/typecheck cmd>"` so the worker self-heals failures before returning.
+- **Parallel jobs**: Pass `--worktree` when launching 2+ concurrent workers on the same git repo so they never collide.
 - **Cost guard**: Never pass `--allow-paid` (or `-lightning` / paid Devin models) unless the user explicitly asks for that paid model.
 - **Frontend guard**: Never pass `--allow-frontend` unless the user explicitly asked for a worker to write frontend UI/CSS.
-- **Timeout recovery**: If a worker exits with `TIMEOUT` (code 124), inspect its `last_action` / offline replay (`agy-worker open`) and either retry with a tighter scope or take over directly.
+- **Timeout recovery**: If a worker exits with `TIMEOUT` (code 124) or `VERIFY_FAILED` (code 5), inspect its `last_action` / offline replay (`agy-worker open`) and either retry with a tighter scope or take over directly.
 - **Always review `git diff`** after worker tasks finish before reporting done.

@@ -191,6 +191,7 @@ def get_devin_workers(
                     "model": str(data.get("model") or "swe-2.1"),
                     "task": str(data.get("task") or "task"),
                     "status": status,
+                    "verify_status": str(data.get("verify_status") or ""),
                     "kill_reason": str(data.get("kill_reason") or ""),
                     "elapsed": elapsed,
                     "idle_seconds": int(data.get("idle_seconds") or 0),
@@ -386,6 +387,13 @@ def format_devin_line(
                     else (f"{tsav / 1_000:.0f}k" if tsav >= 10_000 else f"{tsav / 1_000:.1f}k")
                 )
                 meta_parts.append(f"-{t_str}")
+            if w.get("verify_status") == "pass":
+                meta_parts.append("✓v")
+        elif st == "verify_failed":
+            icon = f"{crit}✗{rst}"
+            text_col = crit
+            stall_txt = ""
+            meta_parts.append("verify fail")
         elif st == "timeout":
             icon = f"{crit}⏱{rst}"
             text_col = crit
