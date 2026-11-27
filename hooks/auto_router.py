@@ -63,6 +63,45 @@ HEAVY_BUILD_RE = re.compile(
     re.I,
 )
 
+# Short go-ahead / approval replies that confirm a plan proposed in the previous assistant turn
+CONFIRM_GO_RE = re.compile(
+    r"(全面开始|开始吧|开始做|就按这个|按这个来|都做|都要|1\s*[和与,， ]\s*2|好的.*开始|可以.*开始|嗯.*开始|没问题.*开始|"
+    r"\b(?:go ahead|proceed|start|do both|sounds good|looks good|let'?s do it)\b)",
+    re.I,
+)
+
+
+def _peek_last_assistant_plan(transcript_path: str, max_bytes: int = 12000) -> str:
+    """Read only the tail of transcript.jsonl (<2ms) and return the last assistant reply text."""
+    if not transcript_path or not os.path.isfile(transcript_path):
+        return ""
+    try:
+        size = os.path.getsize(transcript_path)
+        with open(transcript_path, "rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+            chunk = fh.read().decode("utf-8", errors="replace")
+        lines = chunk.splitlines()
+        if size > max_bytes and lines:
+            lines = lines[1:]
+        for raw in reversed(lines):
+            raw = raw.strip()
+            if not raw.startswith("{"):
+                continue
+            try:
+                ev = json.loads(raw)
+            except Exception:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("type") == "PLANNER_RESPONSE" and not ev.get("tool_calls"):
+                txt = str(ev.get("content") or "").strip()
+                if txt:
+                    return txt[:3000]
+    except Exception:
+        pass
+    return ""
+
 
 def _read_json(path: str) -> Dict[str, Any]:
     try:
@@ -122,11 +161,18 @@ def evaluate_hook(
     if READONLY_Q_RE.search(user_input) and not has_action:
         return {}
 
+    # If user sent a short approval ("可以的 全面开始" / "1 2都要"), peek at the last assistant plan
+    plan_confirmed_backend = False
+    if not has_backend_signal and len(user_input) <= 60 and CONFIRM_GO_RE.search(user_input):
+        last_plan = _peek_last_assistant_plan(str(payload.get("transcriptPath") or ""))
+        if last_plan and BACKEND_WORK_RE.search(last_plan):
+            plan_confirmed_backend = True
+
     should_nudge = False
     if mode == "heavy":
-        should_nudge = has_backend_signal or bool(HEAVY_BUILD_RE.search(user_input))
+        should_nudge = has_backend_signal or plan_confirmed_backend or bool(HEAVY_BUILD_RE.search(user_input))
     else:
-        should_nudge = has_backend_signal and (has_action or len(user_input) >= 18)
+        should_nudge = plan_confirmed_backend or (has_backend_signal and (has_action or len(user_input) >= 18))
 
     if not should_nudge:
         return {}

@@ -573,6 +573,8 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     # --- Line 1: Model / Mode / Path / Session Telemetry ---
     line1_parts: List[str] = []
 
+    model_part_idx: Optional[int] = None
+    model_no_tier: Optional[str] = None
     if disp.get("showModel", True):
         short_model = model_name
         if layout == "compact":
@@ -590,6 +592,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         ver_str = ""
         if disp.get("showVersion", False) and data.get("version"):
             ver_str = f" {dim}v{data.get('version')}{rst}"
+        model_part_idx = len(line1_parts)
+        model_no_tier = f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{ver_str}"
+        ultra_short_model = re.sub(r"^Gemini\s+", "", short_model).strip() or short_model
+        model_ultra_short = f"{acc}[{rst}{bold}{acc}{ultra_short_model}{rst}{effort_str}{acc}]{rst}"
         line1_parts.append(f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{tier_str}{ver_str}")
 
     if disp.get("showMode", True):
@@ -598,14 +604,20 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         m_col = m_colors.get(mode.lower(), lbl)
         line1_parts.append(f"{m_col}{mode}{rst}")
 
+    path_part_idx: Optional[int] = None
+    path_cwd_raw = ""
+    path_git_badge = ""
+    path_levels_used = int(cfg.get("pathLevels") or 2)
     if disp.get("showPath", True):
         ws = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
         cwd = str(ws.get("current_dir") or data.get("cwd") or os.getcwd())
         vcs = data.get("vcs") if isinstance(data.get("vcs"), dict) else {}
         vcs_type = str(vcs.get("type") or "")
-        levels = int(cfg.get("pathLevels") or 2)
         git_badge = get_git_status(cwd, vcs_type, git_cfg, pal)
-        line1_parts.append(f"{path_col}{shorten_path(cwd, levels)}{rst}{git_badge}")
+        path_part_idx = len(line1_parts)
+        path_cwd_raw = cwd
+        path_git_badge = git_badge
+        line1_parts.append(f"{path_col}{shorten_path(cwd, path_levels_used)}{rst}{git_badge}")
 
     if disp.get("showTurns", False) and tx_info.get("turn_count", 0) > 0:
         t_cnt = int(tx_info["turn_count"])
@@ -803,7 +815,33 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     # --- Expanded / Auto multi-line layout ---
     out_lines: List[str] = []
     if line1_parts:
-        out_lines.append(sep.join(line1_parts))
+        line1_max = max(term_width - 2, 52)
+        line1_str = sep.join(line1_parts)
+        # Protect trailing worker/savings badges (`⚡ W:92% (-9.4M)`) on narrow split panes
+        if display_width(line1_str) > line1_max and path_part_idx is not None:
+            compact_parts = list(line1_parts)
+            base_dir = os.path.basename(os.path.normpath(path_cwd_raw)) or path_cwd_raw
+            cur_git = path_git_badge
+            # Step 1: shrink multi-level path to single basename (e.g. MSelf/laki -> laki)
+            if path_levels_used > 1:
+                compact_parts[path_part_idx] = f"{path_col}{base_dir}{rst}{cur_git}"
+                line1_str = sep.join(compact_parts)
+            # Step 2: drop `git:` prefix -> `(branch)` if still overflowing
+            if display_width(line1_str) > line1_max and "git:" in cur_git:
+                cur_git = cur_git.replace("git:", "", 1)
+                compact_parts[path_part_idx] = f"{path_col}{base_dir}{rst}{cur_git}"
+                line1_str = sep.join(compact_parts)
+            # Step 3: drop tier badge (e.g. Ultra) if still overflowing
+            if display_width(line1_str) > line1_max and model_part_idx is not None and model_no_tier:
+                compact_parts[model_part_idx] = model_no_tier
+                line1_str = sep.join(compact_parts)
+            # Step 4: drop `Gemini ` prefix & truncate long directory basename if still overflowing
+            if display_width(line1_str) > line1_max and model_part_idx is not None:
+                compact_parts[model_part_idx] = model_ultra_short
+                short_base = (base_dir[:10] + "…") if len(base_dir) > 11 else base_dir
+                compact_parts[path_part_idx] = f"{path_col}{short_base}{rst}{cur_git}"
+                line1_str = sep.join(compact_parts)
+        out_lines.append(line1_str)
 
     line2_items = [ctx_seg] + quota_segs
     combined_line2 = sep.join(line2_items)

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.8.2 (2026-11-27)
+
+### Polish & Narrow-Pane Protection
+- **Short Approval Plan-Peek (`hooks/auto_router.py`)**: When the user replies with a brief confirmation (e.g. `"可以的 全面开始"`, `"1 2都要"`, `"go ahead"`), the `PreInvocation` auto-router peeks at the tail of `transcriptPath` (<2ms) to check whether the approved assistant plan involves backend/API/DB/test work — triggering the delegation reminder automatically while staying silent on pure UI plans.
+- **Line 1 Narrow-Pane Width Protection (`agy_hud/renderer.py`)**: Progressively compacts Line 1 (2-level path → basename → compact `(branch)` → drop plan tier) when terminal split panes are narrow, ensuring trailing savings badges like `⚡ W:92% (-9.4M)` never clip off the right edge.
+
+---
+
 ## v1.8.1 (2026-11-27)
 
 ### Smart `PreInvocation` Auto-Router Hook & Per-Session Switches

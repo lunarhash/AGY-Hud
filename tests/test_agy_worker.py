@@ -356,7 +356,56 @@ class TestAutoRouterHook(unittest.TestCase):
             {},
         )
 
-        # 7. Global autoNudge=false -> silent (0 tokens)
+        # 7. Short confirmation ("可以的 全面开始") peeks at previous assistant plan in transcriptPath
+        tx_path = os.path.join(tmp, "transcript.jsonl")
+        with open(tx_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "content": "方案已就绪：1. 统一账号中心后端接口与数据库迁移；2. 单元测试与前端接入。",
+                    },
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        out_confirm = evaluate_hook(
+            {
+                "conversationId": "conv-a",
+                "invocationNum": 0,
+                "lastUserInput": "可以的 然后的话全面开始 1 2都要",
+                "transcriptPath": tx_path,
+            },
+            worker_cfg_path=cfg_path,
+            session_modes_dir=sm_dir,
+        )
+        self.assertIn("injectSteps", out_confirm)
+
+        # Pure UI previous plan + short confirmation -> stays silent
+        tx_ui_path = os.path.join(tmp, "transcript_ui.jsonl")
+        with open(tx_ui_path, "w", encoding="utf-8") as fh:
+            fh.write(
+                json.dumps(
+                    {"type": "PLANNER_RESPONSE", "content": "方案：把首页背景改成纯白色并调优手机端字体和圆角卡片。"},
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
+        self.assertEqual(
+            evaluate_hook(
+                {
+                    "conversationId": "conv-a",
+                    "invocationNum": 0,
+                    "lastUserInput": "可以的 全面开始",
+                    "transcriptPath": tx_ui_path,
+                },
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+
+        # 8. Global autoNudge=false -> silent (0 tokens)
         with open(cfg_path, "w", encoding="utf-8") as fh:
             json.dump({"enabled": True, "autoNudge": False}, fh)
         self.assertEqual(

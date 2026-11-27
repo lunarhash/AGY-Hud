@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.8.1")
+        self.assertEqual(__version__, "1.8.2")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -322,6 +322,42 @@ class TestAGYHud(unittest.TestCase):
                 json.dump({"checked_at": time.time(), "latest": "1.5.2"}, fh)
             self.assertEqual(check_for_update_cached(tmp_cache, "1.4.0", enabled=True, allow_spawn=False), "1.5.2")
             self.assertIsNone(check_for_update_cached(tmp_cache, "1.5.2", enabled=True, allow_spawn=False))
+
+    def test_line1_narrow_pane_preserves_savings_badge(self) -> None:
+        from agy_hud import renderer
+
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
+        cfg["display"]["checkUpdates"] = False
+        conv_uuid = "11111111-2222-3333-4444-555555555555"
+        with tempfile.TemporaryDirectory() as tmp:
+            stats_dir = os.path.join(tmp, "agy-workers-stats")
+            os.makedirs(stats_dir, exist_ok=True)
+            with open(os.path.join(stats_dir, f"{conv_uuid}.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "conversation_id": conv_uuid,
+                        "jobs": 3,
+                        "saved_tokens": 9_420_000,
+                        "saved_turns": 68,
+                    },
+                    fh,
+                )
+            data = copy.deepcopy(self.sample_state)
+            data["agent_state"] = "idle"
+            data["task_count"] = 0
+            data["terminal_width"] = 76
+            data["plan_tier"] = "Google AI Ultra"
+            data["transcript_path"] = f"/tmp/brain/{conv_uuid}/.system_generated/logs/transcript.jsonl"
+            data["workspace"] = {"current_dir": "/Users/zakzak/Documents/MSelf/laki-workspace"}
+            old_cache = renderer.CACHE_DIR
+            renderer.CACHE_DIR = tmp
+            try:
+                out = strip_ansi(render_hud(data, cfg))
+            finally:
+                renderer.CACHE_DIR = old_cache
+            line1 = out.splitlines()[0]
+            self.assertIn("(-9.4M)", line1)
+            self.assertLessEqual(display_width(line1), 76)
 
 
 if __name__ == "__main__":
