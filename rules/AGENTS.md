@@ -21,12 +21,16 @@ Unless the user **explicitly** commands *"let Devin/Codex/Claude write this fron
   - **"重度省流" / "尽量丢给 worker"**: Run `agy-worker session set heavy` (AGY-Hud shows `🔥 W:heavy`) — offload all non-UI backend, test, migration, and mechanical code (still **NEVER** frontend UI/styling).
   - **"这个会话只用 codex / claude / swe-2-1-xhigh"**: Run `agy-worker session set auto --backend codex` (or `--model swe-2-1-xhigh`) so AGY-Hud shows `📌 W:...` and all subsequent worker calls in this session use that backend/model.
 
-## What TO Delegate to `agy-worker` (Default: Devin Free `swe-2-1-max`)
+## AUTO-DISPATCH TRIGGER — WHEN YOU MUST DELEGATE (Default: Devin Free `swe-2-1-max`)
 
-- Batch backend CRUD endpoints, handlers, repositories, and services following a reference sample file you wrote first.
-- Writing or expanding unit / integration test suites.
-- Large-scale mechanical refactors, codemods, pure i18n JSON dictionary fills, and data/DB migration scripts.
-- Bulk lint / typecheck / build error-fix loops across many files.
+Unless the current session is in `🔒 Solo` mode, **DO NOT reflexively hand-write large batches of non-UI code via `apply_edits` / `write_file`**. Once you have written the data/API contract and (if helpful) **1 reference sample file**, you **MUST** proactively dispatch via `agy-worker` whenever a task or phase includes any of the following:
+
+- **≥2 pure backend CRUD routes, handlers, services, adapters, or repositories** (or **≥150 lines** of non-UI mechanical backend code) following an established pattern/spec.
+- **Unit / integration test suites** (creating or expanding `*_test.go`, `*.test.ts`, `test_*.py`, etc. — especially ≥2 test files or multi-turn test-fix loops).
+- **Large mechanical refactors, codemods, pure i18n JSON dictionary fills, seed/migration scripts, or CLI helper scripts** (e.g. `scripts/*.py`, `scripts/*.ts`).
+- **Bulk lint / typecheck / build error-fix loops** across multiple files.
+
+> **Decision check before calling `apply_edits` / `write_file` on a multi-file phase**: Ask *"Are there ≥2 non-UI backend/test/script files (or ≥150 lines of boilerplate) here that follow a clear spec?"* If **YES** and not in `Solo` mode → write a crisp spec to `/tmp/worker-spec.md` and dispatch `agy-worker` (with `--allow-paths`/`--deny-paths` + `--verify`) **in parallel** while you author the frontend UI or next planning step!
 
 ## Invocation & Anti-Hang Protocol
 
