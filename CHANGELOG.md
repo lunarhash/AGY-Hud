@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.2 (2026-11-27)
+
+### Safeguards
+- **Hard Frontend UI & Deployment Prohibition (`rules/AGENTS.md` + `bin/agy-worker`)**: Upgraded the delegation rules with an explicit **HARD PROHIBITION** forbidding delegation of frontend UI/CSS/layout/visual redesigns or production deployments to `agy-worker` (even in `heavy` mode or after writing a detailed spec), backed by a CLI guardrail (exit code `4`) that blocks accidental frontend/deploy dispatches unless `--allow-frontend` is explicitly passed on user request.
+
+---
+
 ## v1.6.1 (2026-11-27)
 
 ### UX & Documentation

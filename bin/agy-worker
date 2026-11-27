@@ -2062,6 +2062,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--sandbox", action="store_true", help="Enable Devin --sandbox for this run")
     parser.add_argument("--no-sandbox", action="store_true", help="Keep sandbox disabled")
     parser.add_argument("--allow-paid", action="store_true", help="Allow paid Devin models")
+    parser.add_argument("--allow-frontend", action="store_true", help="Allow delegating frontend UI/styling/deploy tasks (blocked by default)")
     parser.add_argument("--force", action="store_true", help="Bypass per-session solo mode guard")
     parser.add_argument("--watch", action="store_true", help="Pop open live terminal window on start")
     parser.add_argument("--tail-lines", type=int, default=35, help="Max final output lines to stdout (default: 35)")
@@ -2088,6 +2089,22 @@ def main(argv: Optional[List[str]] = None) -> int:
             file=sys.stderr,
         )
         return 3
+
+    # Hard guardrail: block accidental delegation of frontend UI/styling/deployment tasks
+    if not args.allow_frontend:
+        check_text = (args.task or "").strip().lower()
+        exempt_re = re.compile(r"(单测|测试|test|spec|i18n|翻译|词条|typecheck|类型|lint|backend|后端|crud|api|migration|迁移|脚本|script)")
+        ui_or_deploy_re = re.compile(
+            r"(前端页面|前端重构|前端重做|前端样式|页面重做|页面重构|页面设计|ui\s*重|ui\s*设计|视觉设计|视觉重做|样式重做|落地页|首页重做|定价页|pricing\s*section|landing\s*page|frontend\s*ui|css\s*redesign|打包发布|线上发布|部署发布)"
+        )
+        if check_text and ui_or_deploy_re.search(check_text) and not exempt_re.search(check_text):
+            print(
+                f"Error: task '{args.task}' looks like frontend UI/styling or deployment work.\n"
+                "Per AGY-Worker rules, frontend UI/UX, styling, layout, and deployments MUST be authored directly by the main model.\n"
+                "Split out only pure backend/test/i18n work, or pass --allow-frontend ONLY if the user explicitly requested it.",
+                file=sys.stderr,
+            )
+            return 4
 
     try:
         backend, model = _resolve_backend_and_model(args.backend, args.model, cfg, session_mode)
