@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.8.3 (2026-11-27)
+
+### Full-Mode Transcript Telemetry & Layout Fix
+- **Automatic `transcript.jsonl` Resolution (`agy_hud/transcript.py` + `agy_hud/devin_info.py`)**: Resolves the active session's `transcript.jsonl` automatically from `session_id` / `conversation_id` / `ANTIGRAVITY_CONVERSATION_ID` (as well as directory-form or camelCase `transcriptPath`), unlocking live `💬 turns`, `⏱ duration`, `cache %`, `▸ running tool`, and `✓ tool counts` across all live `agy` windows.
+- **Balanced `full` Multi-Line Layout (`agy_hud/renderer.py`)**: Places session telemetry (`💬 turns │ ⏱ duration │ cache %`) directly beside `Context` on Line 2 when `Context` and `5h / 7d` quota bars split across lines, keeping Line 1 uncluttered while utilizing Line 2 cleanly.
+
+---
+
 ## v1.8.2 (2026-11-27)
 
 ### Polish & Narrow-Pane Protection
