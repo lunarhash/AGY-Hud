@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.6.0")
+        self.assertEqual(__version__, "1.6.1")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -234,6 +234,11 @@ class TestAGYHud(unittest.TestCase):
                 with open(os.path.join(mdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
                     json.dump({"mode": "auto", "backend": "codex", "model": ""}, fh)
                 self.assertIn("📌 W:codex", strip_ansi(render_hud(state, cfg_en)))
+
+                # Idle session with 0 worker tokens shows subtle ready badge ⚙ W:0%
+                idle_state = copy.deepcopy(self.sample_state)
+                idle_state["conversation_id"] = "idle-conv-0000-0000"
+                self.assertIn("⚙ W:0%", strip_ansi(render_hud(idle_state, cfg_en)))
             finally:
                 renderer_mod.CACHE_DIR = orig_cache
 

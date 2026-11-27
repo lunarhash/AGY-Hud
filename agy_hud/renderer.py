@@ -663,6 +663,8 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         else:
             tok_tag = f"省{fmt_tokens(saved_tokens)}" if lang in ("zh", "zh-tw") else f"-{fmt_tokens(saved_tokens)}"
             line1_parts.append(f"{ok}⚡ W:{saved_pct:.0f}% ({tok_tag}){rst}")
+    elif disp.get("showDevin", True) and disp.get("showSavings", True) and w_mode != "solo":
+        line1_parts.append(f"{dim}⚙ W:0%{rst}")
 
     if is_working:
         line1_parts.append(f"{ok}● {agent_state}{rst}")

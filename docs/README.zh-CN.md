@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.0-38bdf8?style=flat-square" alt="Version v1.6.0" />
+  <img src="https://img.shields.io/badge/version-v1.6.1-38bdf8?style=flat-square" alt="Version v1.6.1" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -134,9 +134,91 @@ agy-hud update
 ```
 
 ### 3. 在 `agy` 内直接对话配置
-安装后会自动注册全局 `agy-hud` Skill，你可以直接在 `agy` 中说：
+安装后会自动注册一体化插件的 `/agy-hud` 与 `/agy-worker` 技能，你可以直接在 `agy` 中说：
 - *“用 `/agy-hud` 把状态栏切成 dracula 主题、平滑进度条”*
 - *“把 AGY-Hud 切换成 full 模式并改成中文显示”*
+- *“这个会话你全权做”* / *“切回默认”* / *“这个会话只用 codex”*
+
+---
+
+## 内置 AGY-Worker 多后端派单与省流引擎
+
+AGY-Hud 内置了 `agy-worker`（别名 `devin-worker`），让你在保持**架构、前端 UI/UX、核心逻辑与最终 Diff 审查全部由顶配主模型操刀**的同时，把大批量机械流水线活（批量 CRUD、单测、迁移脚本、大规模重构、批量修报错）自动卸载给本机 **Devin（免费 `swe-2-1-max` / `xhigh`）**、**Codex** 或 **Claude Code** CLI。
+
+### 完整工作派发流程
+
+```text
+你提需求
+  │
+  ▼
+[1. 主模型分工决策]  (rules/AGENTS.md)
+  ├─ 架构 / 前端 UI / 核心逻辑 / 1个样板文件 / <50行小改 ──▶ 主模型亲自写
+  ├─ 当前会话为 🔒 Solo 全权模式 ──────────────────────────▶ 100% 主模型亲自写
+  └─ 批量 CRUD / 单测 / 重构 / 迁移 / 批量修错 ────────────▶ 写清 Spec，调用 agy-worker
+                                                                 │
+                                                                 ▼
+[2. 派单前置保护]  (bin/agy-worker)
+  ├─ 校验单会话 solo 硬拦截 + Devin 免费模型白名单（硬拦截付费 -lightning）
+  ├─ 无感 git stash create 快照（不脏工作区，留好 agy-worker undo 一键回滚）
+  └─ 启动安静本地聊天监控页 http://127.0.0.1:<port>（不自动弹终端警告）+ 会话隔离状态
+                                                                 │
+                                                                 ▼
+[3. 独立进程组执行 + 1.5s 实时探针 + 四层防死进程看门狗]
+  ├─ Bypass 免弹窗启动，隔离在独立进程组 PGID（回收零孤儿孙进程）
+  ├─ 每 1.5s 只读探针同步：思考过程、配对工具入参/输出、git status、实时 Token
+  │    ├─ 聊天监控页：对话流 + 点击文件看红绿 Diff + 并行任务自动切换条
+  │    └─ AGY-Hud：平时显示 ⚙ W:0%，干活时实时跳动 ⚡ W:46% (省82k) + 停滞预警
+  └─ 看门狗：静默超 idleTimeout → 整组强杀 → [4. 自动降级重试]；
+     支持总时长上限 maxTimeout、父进程退出守护与网页/CLI 一键强杀
+                                                                 │
+                                                                 ▼
+[4. 自动降级重试 Auto-Fallback]
+  └─ 若因卡死超时或异常崩溃（非手动 Kill），自动按 fallbackModels 链
+     （如 swe-2-1-max → swe-2-1-xhigh → codex）切换重试
+                                                                 │
+                                                                 ▼
+[5. 结算省 Token、离线回放与主模型终审]
+  ├─ 实时计入真实省下的 Token，更新状态栏介入比例
+  ├─ 自动落盘单文件静态离线回放 HTML（含内嵌 Diff，随时 agy-worker open）+ macOS 桌面通知
+  └─ 仅向主模型返回精简摘要 + git diff --stat（不撑爆上下文），主模型终审交付
+```
+
+### 日常省 Token 参考（对比 100% 全用主模型）
+
+| 模式 / 场景 | 预计省掉主模型 Token | 说明 |
+| :--- | :---: | :--- |
+| **`auto` 默认模式（全栈日常）** | **45% ~ 65%** | 架构与前端由主模型保品质，后端与单测卸载给免费 `swe-2.1` |
+| **`auto` 默认模式（重后端 / 单测 / 大重构）** | **75% ~ 90%** | 20~30 轮“改代码→跑测试→修报错”循环（单次可省 1M~2M+ Token）全在免费侧完成 |
+| **`heavy` 重度省流模式** | **65% ~ 85%** | 除顶层架构和前端视觉精修外尽量外包 |
+| **纯前端 UI / 视觉精修** | **0% ~ 15%** | 故意留在主模型亲自写，保证审美一致 |
+| **`solo` 全权模式** | **0%** | 当前会话 100% 主模型直接完成，不影响全局默认 |
+
+### 常用 `agy-worker` 命令速查
+
+```bash
+# 单会话模式切换（按 conversation_id 隔离，/compact 不丢，不改全局默认）
+agy-worker session set solo                    # 🔒 全权：当前会话 100% 主模型做
+agy-worker session set heavy                   # 🔥 W:省流：重度省流模式
+agy-worker session set auto --backend codex    # 📌 W:codex：当前会话锁 Codex
+agy-worker session reset                       # 恢复默认 auto（状态栏显示 ⚙ W:0%）
+
+# 多任务总控台、离线回放、回滚与运维
+agy-worker hub                                 # 打开多任务单入口总控台（实时 + 全部历史回放）
+agy-worker open [job_id|latest]                # 浏览器打开离线单文件对话回放 HTML
+agy-worker history                             # 查看最近离线回放列表
+agy-worker ps                                  # 查看存活 worker、PGID、当前动作与静默时长
+agy-worker kill <job_id|all>                   # 强杀指定或全部 worker 及其整个子进程组
+agy-worker undo [job_id|latest] [--dry-run]    # 一键回滚该任务修改和新建的文件
+agy-worker stats [--all]                       # 查看当前会话或全部累计省下的 Token
+
+# 全局配置（~/.gemini/config/agy-worker.json）
+agy-worker config show
+agy-worker config set defaultModel swe-2-1-max
+agy-worker config set fallbackModels swe-2-1-xhigh,swe-2-1-high
+agy-worker config set idleTimeout 180
+agy-worker config set maxTimeout 1800
+agy-worker config set notifyOnDone true
+```
 
 ---
 

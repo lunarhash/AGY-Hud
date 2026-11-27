@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.6.1 (2026-11-27)
+
+### UX & Documentation
+- **Always-Visible Idle Worker Indicator (`⚙ W:0%`)**: When worker delegation is enabled in `auto`/`heavy` mode and no worker has run yet in the current session, AGY-Hud now displays a subtle `⚙ W:0%` indicator on Line 1 (flipping to `⚡ W:xx% (-xxxk)` as soon as a worker starts, or `🔒 Solo` in solo mode; hidden in `minimal` preset or when `display.showDevin` is `false`).
+- **Complete Dispatch Architecture & Savings Guide**: Added the full 5-stage `agy-worker` dispatch workflow, real token-saving benchmarks, and complete command reference to both `README.md` and `docs/README.zh-CN.md`.
+
+---
+
 ## v1.6.0 (2026-11-27)
 
 ### New Features

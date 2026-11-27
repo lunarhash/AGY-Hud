@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.6.0-38bdf8?style=flat-square" alt="Version v1.6.0" />
+  <img src="https://img.shields.io/badge/version-v1.6.1-38bdf8?style=flat-square" alt="Version v1.6.1" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -134,9 +134,92 @@ agy-hud update
 ```
 
 ### 3. Configure Directly Inside `agy`
-Because AGY-Hud installs the global `/agy-hud` skill, you can tell `agy` directly:
+Because AGY-Hud installs the unified `/agy-hud` & `/agy-worker` skills, you can tell `agy` directly:
 - *"Use `/agy-hud` to switch to the dracula theme with smooth progress bars"*
 - *"Switch AGY-Hud to the `full` preset"*
+- *"这个会话你全权做"* / *"/agy-worker off"* (switch current session to `🔒 Solo`)
+
+---
+
+## AGY-Worker Multi-Backend Delegation & Token Savings
+
+AGY-Hud bundles `agy-worker` (alias `devin-worker`), turning Antigravity into a hybrid **Architect + Free Worker** pipeline that keeps architecture, frontend UI/UX, and final diff review in your flagship model while offloading heavy multi-turn mechanical work to local **Devin (free `swe-2-1-max` / `xhigh`)**, **Codex**, or **Claude Code** CLIs.
+
+### End-to-End Dispatch Workflow
+
+```text
+User Request
+  │
+  ▼
+[1. Main Agent Division of Labor]  (rules/AGENTS.md)
+  ├─ Architecture / Frontend UI / Core Logic / 1 Sample File / <50-line edits ──▶ Main Model
+  ├─ Session in 🔒 Solo mode ──────────────────────────────────────────────────▶ 100% Main Model
+  └─ Batch CRUD / Test Suites / Refactors / Migrations / Bulk Type Fixes ──────▶ agy-worker
+                                                                                   │
+                                                                                   ▼
+[2. Pre-Dispatch Safety Guards]  (bin/agy-worker)
+  ├─ Enforce per-session solo hard guard & Devin free-model whitelist (blocks paid -lightning)
+  ├─ Capture zero-footprint git snapshot (`git stash create`) for one-click `agy-worker undo`
+  └─ Launch quiet localhost chat monitor (http://127.0.0.1:<port>) + session-scoped HUD state
+                                                                                   │
+                                                                                   ▼
+[3. Isolated Process Group + 1.5s Live Probe + Watchdog]
+  ├─ Bypass startup (zero workspace/permission prompts) in dedicated PGID (`start_new_session`)
+  ├─ Live 1.5s SQLite probe streams Thinking, Tool Inputs/Outputs, Diffs & Live Tokens
+  │    ├─ Web Chat Monitor: conversation view + click-to-Diff + parallel peer switcher bar
+  │    └─ AGY-Hud: live `⚙ W:0%` → `⚡ W:46% (-82k)` + active step + stall warning (≥60s)
+  └─ 4-Layer Anti-Hang Protection:
+       • Idle timeout (180s zero activity) → kill PGID → [4. Auto-Fallback Retry]
+       • Max timeout (1800s) / parent-exit orphan guard / manual Kill button & CLI
+                                                                                   │
+                                                                                   ▼
+[4. Auto-Fallback Retry]
+  └─ On timeout or crash (never on manual kill), retries next model in `fallbackModels`
+     (e.g. `swe-2-1-max` → `swe-2-1-xhigh` → `codex`)
+                                                                                   │
+                                                                                   ▼
+[5. Token Accounting, Offline Replay & Final Review]
+  ├─ Records real offloaded tokens into session ledger + updates HUD intervention ratio
+  ├─ Saves self-contained offline HTML replay (`agy-worker open [id|latest]`) + macOS notice
+  └─ Returns compact summary + `git diff --stat` to main model for final diff review
+```
+
+### Typical Token Savings (vs. 100% Main Model)
+
+| Mode / Workload | Typical Main-Model Savings | Notes |
+| :--- | :---: | :--- |
+| **`auto` (Full-Stack Daily Work)** | **45% – 65%** | Main model owns architecture & frontend UI; backend & tests offloaded |
+| **`auto` (Heavy Backend / Tests / Refactors)** | **75% – 90%** | Multi-turn edit-test-fix loops (20–30+ turns, 1M–2M+ tokens) run free on `swe-2.1` |
+| **`heavy` (`agy-worker session set heavy`)** | **65% – 85%** | Aggressive delegation for everything except top-level architecture & UI polish |
+| **Pure Frontend UI / Visual Polish** | **0% – 15%** | Intentionally kept on the flagship model to preserve visual fidelity |
+| **`solo` (`agy-worker session set solo`)** | **0%** | 100% main-model ownership for the current session only |
+
+### Essential `agy-worker` Commands
+
+```bash
+# Per-session modes (isolated by conversation_id, survives /compact, never mutates global config)
+agy-worker session set solo                    # 🔒 Solo: 100% main model for this chat
+agy-worker session set heavy                   # 🔥 W:heavy: aggressive token saving
+agy-worker session set auto --backend codex    # 📌 W:codex: pin Codex for this chat
+agy-worker session reset                       # Back to default auto
+
+# Multi-worker Hub, offline replays, live status, rollback & stats
+agy-worker hub                                 # Single-entry web hub (live workers + replays)
+agy-worker open [job_id|latest]                # Open self-contained offline chat replay HTML
+agy-worker history                             # List recent saved replays
+agy-worker ps                                  # List active workers, PGID, step & idle time
+agy-worker kill <job_id|all>                   # Force-kill worker + entire child process group
+agy-worker undo [job_id|latest] [--dry-run]    # Revert a job's tracked & untracked file changes
+agy-worker stats [--all]                       # Show session or all-time saved tokens
+
+# Global worker configuration (~/.gemini/config/agy-worker.json)
+agy-worker config show
+agy-worker config set defaultModel swe-2-1-max
+agy-worker config set fallbackModels swe-2-1-xhigh,swe-2-1-high
+agy-worker config set idleTimeout 180
+agy-worker config set maxTimeout 1800
+agy-worker config set notifyOnDone true
+```
 
 ---
 
@@ -181,6 +264,10 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
     "showTools": "working",
     "showToolTargets": true,
     "showAgents": true,
+    "showDevin": true,
+    "showSavings": true,
+    "workerScope": "session",
+    "checkUpdates": true,
     "showTasks": true,
     "showTurns": false,
     "showDuration": false,
