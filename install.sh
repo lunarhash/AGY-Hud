@@ -44,6 +44,7 @@ else
 fi
 
 chmod +x "$TARGET_DIR/bin/agy-hud"
+[ -f "$TARGET_DIR/bin/agy-worker" ] && chmod +x "$TARGET_DIR/bin/agy-worker"
 python3 "$TARGET_DIR/bin/agy-hud" install
 
 case ":$PATH:" in

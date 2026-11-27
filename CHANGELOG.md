@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.0 (2026-11-27)
+
+### New Features
+- **Integrated AGY-Worker Multi-Backend Delegation (`bin/agy-worker`, `rules/AGENTS.md`, `/agy-worker`)**: Bundled directly into AGY-Hud as one unified Antigravity plugin. Offload batch CRUD, test suites, migrations, and bulk type/lint fixes to **Devin free SWE-2.1** (`swe-2-1-high` / `xhigh` / `max`), local **Codex CLI**, or local **Claude Code CLI** with bypass startup enabled by default and a built-in free-model guardrail on Devin.
+- **Global Default + Per-Session Full-Ownership Override**: Active across sessions by default; say *"这个会话你全权做"* or `/agy-worker off` to disable delegation for the current conversation only without touching global settings.
+- **Live Worker Row & One-Click Terminal Watch (`[围观]`)**: Automatically displays active workers in AGY-Hud with spinners, elapsed timers, multi-backend aggregation, 15s completion badges, and OSC-8 clickable `[围观]` links (plus `agy-worker watch`) that pop open a live `tail -f` terminal window.
+
+---
+
 ## v1.1.1 (2026-11-18)
 
 ### Documentation & Localization

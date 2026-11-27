@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.1.1")
+        self.assertEqual(__version__, "1.2.0")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -128,6 +128,31 @@ class TestAGYHud(unittest.TestCase):
         cfg = copy.deepcopy(DEFAULT_CONFIG)
         cfg = set_by_dotted_key(cfg, "quota.mode", "used")
         self.assertEqual(cfg["quota"]["mode"], "used")
+
+    def test_worker_hud_line_and_osc8_hyperlink(self) -> None:
+        from agy_hud.devin_info import format_devin_line
+
+        pal = THEMES["default"]
+        workers = [
+            {
+                "id": "t1",
+                "backend": "devin",
+                "model": "swe-2-1-max",
+                "task": "批量重构 API 层",
+                "status": "running",
+                "elapsed": 42.0,
+                "changed_files": 0,
+                "exit_code": None,
+                "watch_cmd": "/tmp/agy-workers/watch-t1.command",
+            }
+        ]
+        line = format_devin_line(workers, pal, term_width=100)
+        self.assertIn("\x1b]8;;file://", line)
+        plain = strip_ansi(line)
+        self.assertIn("Devin [swe-2-1-max]", plain)
+        self.assertIn("批量重构 API 层", plain)
+        self.assertIn("[围观]", plain)
+        self.assertEqual(display_width(line), display_width(plain))
 
 
 if __name__ == "__main__":

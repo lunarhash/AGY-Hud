@@ -1,0 +1,685 @@
+#!/usr/bin/env python3
+"""AGY Worker: Unified multi-backend worker CLI for Antigravity.
+
+Supports delegating tasks to:
+- Devin CLI (default, free SWE-2.1 models by default; supports any Devin model with --allow-paid)
+- Local Codex CLI (`--backend codex` or `--model codex[:model]`)
+- Local Claude Code CLI (`--backend claude` or `--model claude[:model]`)
+
+Features:
+- Bypass startup by default (`--permission-mode dangerous` for Devin,
+  `--dangerously-bypass-approvals-and-sandbox` for Codex,
+  `--dangerously-skip-permissions` for Claude)
+- Free-model guard on Devin backend (blocks paid `-lightning` / Claude / GPT on Devin unless `--allow-paid`)
+- Real-time atomic status reporting to AGY-Hud
+- Auto-generated macOS `.command` live-watch launcher for one-click (Cmd+Click) terminal popup + `agy-worker watch`
+- Compact stdout summary to keep the coordinator agent's context window lean
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import uuid
+from typing import Any, Dict, List, Optional, Tuple
+
+HUD_CONFIG_DIR = os.environ.get(
+    "AGY_HUD_CONFIG_DIR",
+    os.path.expanduser("~/.gemini/antigravity-cli/agy-hud"),
+)
+STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-workers")
+LEGACY_STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "devin-workers")
+CONFIG_PATH = os.path.expanduser("~/.gemini/config/agy-worker.json")
+LOG_DIR = "/tmp/agy-workers"
+
+DEFAULT_USER_CONFIG: Dict[str, Any] = {
+    "enabled": True,
+    "defaultBackend": "devin",
+    "defaultModel": "swe-2-1-high",
+    "bypass": True,
+    "freeOnlyOnDevin": True,
+    "autoWatchPopup": False,
+    "terminal": "auto",  # auto | ghostty | iterm | terminal
+}
+
+DEVIN_FREE_MODELS = {
+    "swe-2-1-low",
+    "swe-2-1-medium",
+    "swe-2-1",
+    "swe-2-1-high",
+    "swe-2-1-xhigh",
+    "swe-2-1-max",
+    "swe-2.1",
+    "swe-2-medium",
+    "swe-2-high",
+    "swe-2-max",
+    "swe-2",
+    "swe",
+    "swe-2-flash-medium",
+    "swe-2-flash-high",
+    "swe-2-flash-max",
+    "swe-2-flash",
+}
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\]8;;.*?(?:\x07|\x1b\\)")
+
+
+def _load_user_config() -> Dict[str, Any]:
+    cfg = dict(DEFAULT_USER_CONFIG)
+    try:
+        if os.path.isfile(CONFIG_PATH):
+            with open(CONFIG_PATH, "r", encoding="utf-8") as fh:
+                user_cfg = json.load(fh)
+            if isinstance(user_cfg, dict):
+                cfg.update(user_cfg)
+    except Exception:
+        pass
+    return cfg
+
+
+def _save_user_config(cfg: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(CONFIG_PATH), exist_ok=True)
+    tmp = f"{CONFIG_PATH}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(cfg, fh, indent=2, ensure_ascii=False)
+        fh.write("\n")
+    os.replace(tmp, CONFIG_PATH)
+
+
+def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _resolve_bin(name: str, fallback: str = "") -> Optional[str]:
+    found = shutil.which(name)
+    if found:
+        return found
+    if fallback:
+        exp = os.path.expanduser(fallback)
+        if os.path.isfile(exp) and os.access(exp, os.X_OK):
+            return exp
+    return None
+
+
+def _git_changed_files(cwd: str) -> Optional[set[str]]:
+    try:
+        res = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode != 0:
+            return None
+        return {line[3:].strip() for line in res.stdout.splitlines() if len(line) >= 4}
+    except Exception:
+        return None
+
+
+def _git_diff_stat(cwd: str) -> str:
+    try:
+        res = subprocess.run(
+            ["git", "diff", "--stat"],
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return "\n".join(res.stdout.strip().splitlines()[-12:])
+    except Exception:
+        pass
+    return ""
+
+
+def _fmt_elapsed(seconds: float) -> str:
+    s = max(0, int(round(seconds)))
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s"
+    h, m = divmod(m, 60)
+    return f"{h}h{m:02d}m"
+
+
+def _write_watch_launcher(
+    watch_path: str,
+    log_path: str,
+    backend: str,
+    model: str,
+    task_label: str,
+    cwd: str,
+) -> None:
+    os.makedirs(os.path.dirname(watch_path), exist_ok=True)
+    title = f"AGY Worker · {backend.upper()} [{model}] · {task_label}"
+    script = f"""#!/bin/bash
+printf '\\033]0;%s\\007' {shlex.quote(title)}
+clear
+echo "══════════════════════════════════════════════════════════════════"
+echo "  AGY Worker Live Watch"
+echo "  Backend : {backend} ({model})"
+echo "  Task    : {task_label}"
+echo "  CWD     : {cwd}"
+echo "  Log     : {log_path}"
+echo "  (Press Ctrl+C to close live tail)"
+echo "══════════════════════════════════════════════════════════════════"
+echo ""
+tail -n 120 -f {shlex.quote(log_path)}
+"""
+    with open(watch_path, "w", encoding="utf-8") as fh:
+        fh.write(script)
+    os.chmod(watch_path, 0o755)
+
+
+def _open_watch_terminal(watch_path: str, terminal_pref: str = "auto") -> bool:
+    if not os.path.isfile(watch_path):
+        print(f"Error: watch launcher not found: {watch_path}", file=sys.stderr)
+        return False
+
+    if sys.platform != "darwin":
+        print(f"Run in another terminal: {watch_path}")
+        return True
+
+    pref = (terminal_pref or "auto").lower()
+    if pref == "ghostty" and os.path.isdir("/Applications/Ghostty.app"):
+        subprocess.Popen(["open", "-na", "Ghostty", "--args", "-e", watch_path])
+        return True
+    if pref == "iterm" and os.path.isdir("/Applications/iTerm.app"):
+        subprocess.Popen(["open", "-a", "iTerm", watch_path])
+        return True
+    if pref == "terminal":
+        subprocess.Popen(["open", "-a", "Terminal", watch_path])
+        return True
+
+    # Auto: prefer iTerm or Terminal for reliable .command execution, or Ghostty if available
+    if os.path.isdir("/Applications/iTerm.app"):
+        subprocess.Popen(["open", "-a", "iTerm", watch_path])
+        return True
+    subprocess.Popen(["open", watch_path])
+    return True
+
+
+def _resolve_backend_and_model(
+    backend_arg: Optional[str],
+    model_arg: Optional[str],
+    cfg: Dict[str, Any],
+) -> Tuple[str, str]:
+    raw_model = (model_arg or "").strip()
+    raw_backend = (backend_arg or "").strip().lower()
+
+    if not raw_backend:
+        lower = raw_model.lower()
+        if lower == "codex" or lower.startswith("codex:"):
+            raw_backend = "codex"
+            raw_model = raw_model.split(":", 1)[1].strip() if ":" in raw_model else ""
+        elif lower == "claude" or lower.startswith("claude:"):
+            raw_backend = "claude"
+            raw_model = raw_model.split(":", 1)[1].strip() if ":" in raw_model else ""
+        elif lower.startswith("devin:"):
+            raw_backend = "devin"
+            raw_model = raw_model.split(":", 1)[1].strip()
+        else:
+            raw_backend = str(cfg.get("defaultBackend") or "devin").lower()
+
+    if raw_backend == "devin":
+        if not raw_model:
+            raw_model = str(cfg.get("defaultModel") or "swe-2-1-high")
+    elif raw_backend == "codex":
+        raw_model = raw_model or "default"
+    elif raw_backend == "claude":
+        raw_model = raw_model or "default"
+    else:
+        raise ValueError(f"Unsupported backend: {raw_backend}. Use devin, codex, or claude.")
+
+    return raw_backend, raw_model
+
+
+def _build_command(
+    backend: str,
+    model: str,
+    prompt_text: Optional[str],
+    prompt_file: Optional[str],
+    cwd: str,
+    mode: Optional[str],
+    bypass: bool,
+    sandbox: bool,
+    verbosity: int,
+) -> Tuple[List[str], Optional[str]]:
+    """Return (argv, stdin_text) for the selected CLI backend."""
+    if backend == "devin":
+        bin_path = _resolve_bin("devin", "~/.local/bin/devin")
+        if not bin_path:
+            raise FileNotFoundError("devin CLI not found on PATH or ~/.local/bin/devin")
+        perm_mode = mode or ("dangerous" if bypass else "accept-edits")
+        cmd = [
+            bin_path,
+            "-p",
+            "--model",
+            model,
+            "--permission-mode",
+            perm_mode,
+            "--verbosity",
+            str(verbosity),
+        ]
+        if bypass:
+            cmd.extend(["--respect-workspace-trust", "false"])
+        if sandbox:
+            cmd.append("--sandbox")
+        if prompt_file:
+            cmd.extend(["--prompt-file", os.path.abspath(prompt_file)])
+        else:
+            cmd.extend(["--", prompt_text or ""])
+        return cmd, None
+
+    # Codex & Claude both take prompt via stdin/arg cleanly
+    full_prompt = prompt_text or ""
+    if prompt_file:
+        with open(prompt_file, "r", encoding="utf-8") as fh:
+            full_prompt = fh.read()
+
+    if backend == "codex":
+        bin_path = _resolve_bin("codex", "/opt/homebrew/bin/codex")
+        if not bin_path:
+            raise FileNotFoundError("codex CLI not found on PATH or /opt/homebrew/bin/codex")
+        cmd = [bin_path, "exec", "-C", cwd, "--skip-git-repo-check"]
+        if bypass:
+            cmd.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            cmd.extend(["-s", "workspace-write"])
+        if model and model != "default":
+            cmd.extend(["-m", model])
+        cmd.append("-")
+        return cmd, full_prompt
+
+    if backend == "claude":
+        bin_path = _resolve_bin("claude", "~/.local/bin/claude")
+        if not bin_path:
+            raise FileNotFoundError("claude CLI not found on PATH or ~/.local/bin/claude")
+        cmd = [bin_path, "-p"]
+        if bypass:
+            cmd.append("--dangerously-skip-permissions")
+        elif mode:
+            cmd.extend(["--permission-mode", mode])
+        if model and model != "default":
+            cmd.extend(["--model", model])
+        return cmd, full_prompt
+
+    raise ValueError(f"Unsupported backend: {backend}")
+
+
+def _list_worker_files() -> List[str]:
+    files: List[str] = []
+    for d in (STATE_DIR, LEGACY_STATE_DIR):
+        if os.path.isdir(d):
+            for name in sorted(os.listdir(d)):
+                if name.endswith(".json"):
+                    files.append(os.path.join(d, name))
+    return files
+
+
+def _cmd_status() -> int:
+    files = _list_worker_files()
+    now = time.time()
+    entries = []
+    for p in files:
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            continue
+        status = d.get("status", "running")
+        pid = int(d.get("pid") or 0)
+        if status == "running" and not _pid_alive(pid):
+            status = "stale"
+        started = float(d.get("started_at") or now)
+        finished = d.get("finished_at")
+        dur = (float(finished) - started) if finished else (now - started)
+        entries.append(
+            (
+                d.get("id", os.path.basename(p)),
+                status,
+                d.get("backend", "devin"),
+                d.get("model", "?"),
+                d.get("task", "?"),
+                _fmt_elapsed(dur),
+                d.get("watch_cmd") or d.get("log_file", ""),
+            )
+        )
+    if not entries:
+        print("No workers active.")
+        return 0
+    for jid, st, be, mdl, task, dur, watch in entries:
+        print(f"[{st}] {jid} | {be}:{mdl} | {task} ({dur}) | {watch}")
+    return 0
+
+
+def _cmd_clean() -> int:
+    removed = 0
+    for p in _list_worker_files():
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if d.get("status") == "running" and _pid_alive(int(d.get("pid") or 0)):
+                continue
+        except Exception:
+            pass
+        try:
+            os.remove(p)
+            removed += 1
+        except OSError:
+            pass
+    print(f"Cleaned {removed} stale worker state file(s).")
+    return 0
+
+
+def _cmd_watch(target: Optional[str], cfg: Dict[str, Any]) -> int:
+    watch_path = os.path.join(LOG_DIR, "watch-latest.command")
+    if target:
+        cand = os.path.join(LOG_DIR, f"watch-{target}.command")
+        if os.path.isfile(cand):
+            watch_path = cand
+        elif os.path.isfile(target):
+            watch_path = target
+    if not os.path.isfile(watch_path):
+        print("No recent worker watch session found yet.", file=sys.stderr)
+        return 1
+    ok = _open_watch_terminal(watch_path, str(cfg.get("terminal") or "auto"))
+    if ok:
+        print(f"Opened watch terminal: {watch_path}")
+        return 0
+    return 1
+
+
+def _cmd_config(args: List[str], cfg: Dict[str, Any]) -> int:
+    if not args or args[0] == "show":
+        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        return 0
+    if args[0] == "set" and len(args) >= 3:
+        key, raw_val = args[1], args[2]
+        if key not in DEFAULT_USER_CONFIG:
+            print(f"Unknown key '{key}'. Allowed: {', '.join(DEFAULT_USER_CONFIG.keys())}", file=sys.stderr)
+            return 2
+        val: Any = raw_val
+        if isinstance(DEFAULT_USER_CONFIG[key], bool):
+            val = raw_val.lower() in ("1", "true", "yes", "on")
+        cfg[key] = val
+        _save_user_config(cfg)
+        print(f"Updated {key} = {val!r} in {CONFIG_PATH}")
+        return 0
+    print("Usage: agy-worker config [show | set <key> <value>]", file=sys.stderr)
+    return 2
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    cfg = _load_user_config()
+
+    # Subcommand shortcuts: watch, status, clean, config
+    if raw_argv and raw_argv[0] == "watch":
+        return _cmd_watch(raw_argv[1] if len(raw_argv) > 1 else None, cfg)
+    if raw_argv and raw_argv[0] == "status":
+        return _cmd_status()
+    if raw_argv and raw_argv[0] == "clean":
+        return _cmd_clean()
+    if raw_argv and raw_argv[0] == "config":
+        return _cmd_config(raw_argv[1:], cfg)
+
+    parser = argparse.ArgumentParser(
+        prog="agy-worker",
+        description="Dispatch tasks to local Devin / Codex / Claude CLI with bypass mode, AGY-Hud telemetry, and live watch.",
+    )
+    parser.add_argument("--task", "-t", help="Short label shown in AGY-Hud")
+    parser.add_argument("--prompt", "-p", help="Inline prompt text")
+    parser.add_argument("--prompt-file", "-f", help="Path to a prompt/spec file")
+    parser.add_argument(
+        "--backend",
+        "-b",
+        choices=["devin", "codex", "claude"],
+        help="Worker CLI backend (default: inferred from --model or config defaultBackend)",
+    )
+    parser.add_argument(
+        "--model",
+        "-m",
+        help="Model slug (e.g. swe-2-1-high, swe-2-1-xhigh, swe-2-1-max, codex, claude, claude:sonnet, codex:o3)",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=["auto", "accept-edits", "smart", "dangerous"],
+        help="Override permission mode (default: dangerous when bypass is active)",
+    )
+    parser.add_argument("--cwd", default=os.getcwd(), help="Working directory")
+    parser.add_argument("--verbosity", type=int, default=1, choices=[0, 1, 2, 3], help="Devin verbosity (default: 1)")
+    parser.add_argument("--no-bypass", action="store_true", help="Disable bypass startup for this run")
+    parser.add_argument("--sandbox", action="store_true", help="Enable Devin --sandbox for this run")
+    parser.add_argument("--no-sandbox", action="store_true", help="Keep sandbox disabled (default in bypass mode)")
+    parser.add_argument("--allow-paid", action="store_true", help="Allow paid Devin models (e.g. -lightning, Claude/GPT via Devin)")
+    parser.add_argument("--watch", action="store_true", help="Pop open a live terminal window immediately on start")
+    parser.add_argument("--tail-lines", type=int, default=35, help="Max final output lines returned to stdout (default: 35)")
+    parser.add_argument("--status", action="store_true", help="Show active/recent workers and exit")
+    parser.add_argument("--clean", action="store_true", help="Clean stale worker state files and exit")
+    args = parser.parse_args(raw_argv)
+
+    if args.status:
+        return _cmd_status()
+    if args.clean:
+        return _cmd_clean()
+
+    if not args.prompt and not args.prompt_file:
+        parser.error("Provide --prompt/-p or --prompt-file/-f (or subcommand: watch | status | clean | config)")
+    if args.prompt and args.prompt_file:
+        parser.error("Provide only one of --prompt/-p or --prompt-file/-f")
+
+    try:
+        backend, model = _resolve_backend_and_model(args.backend, args.model, cfg)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    bypass = bool(cfg.get("bypass", True)) and not args.no_bypass
+    sandbox = bool(args.sandbox) and not args.no_sandbox
+
+    if backend == "devin" and cfg.get("freeOnlyOnDevin", True) and not args.allow_paid:
+        if model.lower() not in DEVIN_FREE_MODELS:
+            print(
+                f"Error: Devin model '{model}' is not in the free SWE-2.1/SWE-2 whitelist.\n"
+                f"Free models: swe-2-1-low, swe-2-1-medium, swe-2-1-high, swe-2-1-xhigh, swe-2-1-max.\n"
+                f"Pass --allow-paid to use paid Devin models, or use --backend codex / --backend claude for local CLIs.",
+                file=sys.stderr,
+            )
+            return 2
+
+    cwd = os.path.abspath(args.cwd)
+    if not os.path.isdir(cwd):
+        print(f"Error: cwd does not exist: {cwd}", file=sys.stderr)
+        return 2
+    if args.prompt_file and not os.path.isfile(args.prompt_file):
+        print(f"Error: prompt file does not exist: {args.prompt_file}", file=sys.stderr)
+        return 2
+
+    try:
+        cmd, stdin_text = _build_command(
+            backend=backend,
+            model=model,
+            prompt_text=args.prompt,
+            prompt_file=args.prompt_file,
+            cwd=cwd,
+            mode=args.mode,
+            bypass=bypass,
+            sandbox=sandbox,
+            verbosity=args.verbosity,
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 127
+
+    task_label = (args.task or "").strip()
+    if not task_label:
+        if args.prompt_file:
+            task_label = os.path.basename(args.prompt_file)
+        else:
+            task_label = (args.prompt or f"{backend} task").strip().splitlines()[0][:36]
+
+    os.makedirs(LOG_DIR, exist_ok=True)
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+    job_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:6]}"
+    state_path = os.path.join(STATE_DIR, f"{job_id}.json")
+    log_path = os.path.join(LOG_DIR, f"{job_id}.log")
+    watch_path = os.path.join(LOG_DIR, f"watch-{job_id}.command")
+    latest_log_link = os.path.join(LOG_DIR, "latest.log")
+    latest_watch_link = os.path.join(LOG_DIR, "watch-latest.command")
+
+    _write_watch_launcher(watch_path, log_path, backend, model, task_label, cwd)
+
+    for link_path, target_path in ((latest_log_link, log_path), (latest_watch_link, watch_path)):
+        try:
+            if os.path.islink(link_path) or os.path.exists(link_path):
+                os.remove(link_path)
+            os.symlink(target_path, link_path)
+        except OSError:
+            pass
+
+    before_files = _git_changed_files(cwd)
+    started_at = time.time()
+
+    state: Dict[str, Any] = {
+        "id": job_id,
+        "pid": os.getpid(),
+        "child_pid": None,
+        "backend": backend,
+        "model": model,
+        "task": task_label,
+        "cwd": cwd,
+        "status": "running",
+        "started_at": started_at,
+        "finished_at": None,
+        "exit_code": None,
+        "log_file": log_path,
+        "watch_cmd": watch_path,
+        "changed_files": 0,
+    }
+    _atomic_write_json(state_path, state)
+
+    if args.watch or cfg.get("autoWatchPopup", False):
+        _open_watch_terminal(watch_path, str(cfg.get("terminal") or "auto"))
+
+    child: Optional[subprocess.Popen[str]] = None
+
+    def _handle_sig(signum: int, _frame: Any) -> None:
+        if child and child.poll() is None:
+            try:
+                child.terminate()
+            except OSError:
+                pass
+        state["status"] = "failed"
+        state["finished_at"] = time.time()
+        state["exit_code"] = 128 + signum
+        try:
+            _atomic_write_json(state_path, state)
+        except Exception:
+            pass
+        sys.exit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _handle_sig)
+    signal.signal(signal.SIGINT, _handle_sig)
+
+    collected_lines: List[str] = []
+    exit_code = 1
+    try:
+        with open(log_path, "w", encoding="utf-8", buffering=1) as log_fh:
+            log_fh.write(
+                f"# agy-worker job={job_id} backend={backend} model={model} bypass={bypass} cwd={cwd}\n"
+            )
+            log_fh.write(f"# task={task_label}\n\n")
+            child = subprocess.Popen(
+                cmd,
+                cwd=cwd,
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+            )
+            state["child_pid"] = child.pid
+            _atomic_write_json(state_path, state)
+
+            if stdin_text is not None and child.stdin is not None:
+                child.stdin.write(stdin_text)
+                child.stdin.close()
+
+            assert child.stdout is not None
+            for raw_line in child.stdout:
+                log_fh.write(raw_line)
+                clean = ANSI_RE.sub("", raw_line).rstrip("\r\n")
+                if clean.strip():
+                    collected_lines.append(clean)
+            exit_code = child.wait()
+    except Exception as exc:
+        exit_code = 1
+        collected_lines.append(f"[agy-worker error] {exc}")
+
+    finished_at = time.time()
+    after_files = _git_changed_files(cwd)
+    changed_count = 0
+    if after_files is not None:
+        if before_files is not None:
+            diff_files = after_files - before_files
+            changed_count = len(diff_files) if diff_files else len(after_files)
+        else:
+            changed_count = len(after_files)
+
+    state["status"] = "done" if exit_code == 0 else "failed"
+    state["finished_at"] = finished_at
+    state["exit_code"] = exit_code
+    state["changed_files"] = changed_count
+    _atomic_write_json(state_path, state)
+
+    elapsed_str = _fmt_elapsed(finished_at - started_at)
+    status_word = "DONE" if exit_code == 0 else f"FAILED (exit {exit_code})"
+    print(
+        f"[agy-worker] {status_word} | backend={backend} | model={model} | task={task_label} "
+        f"| elapsed={elapsed_str} | changed_files={changed_count}"
+    )
+    print(f"[agy-worker] watch: {watch_path} | log: {log_path}")
+
+    diff_stat = _git_diff_stat(cwd)
+    if diff_stat:
+        print("\n--- git diff --stat ---")
+        print(diff_stat)
+
+    if collected_lines and args.tail_lines > 0:
+        tail = collected_lines[-args.tail_lines :]
+        print(f"\n--- {backend} output (last {len(tail)} lines) ---")
+        print("\n".join(tail))
+
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

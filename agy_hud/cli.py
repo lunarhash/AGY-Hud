@@ -182,12 +182,15 @@ def cmd_doctor() -> int:
     else:
         print(f"  {warn_mark} {AGY_SETTINGS_PATH} not found")
 
-    # 4. Global skill
+    # 4. Unified plugin / skills
+    plugin_json = os.path.expanduser("~/.gemini/config/plugins/agy-hud/plugin.json")
     skill_md = os.path.expanduser("~/.gemini/config/skills/agy-hud/SKILL.md")
-    if os.path.isfile(skill_md):
+    if os.path.isfile(plugin_json):
+        print(f"  {ok_mark} Unified AGY-Hud plugin installed: {os.path.dirname(plugin_json)}")
+    elif os.path.isfile(skill_md):
         print(f"  {ok_mark} Global /agy-hud skill installed: {skill_md}")
     else:
-        print(f"  {warn_mark} Global /agy-hud skill missing (run 'agy-hud install')")
+        print(f"  {warn_mark} AGY-Hud plugin/skill missing (run 'agy-hud install')")
 
     # 5. PATH check
     which_bin = shutil.which("agy-hud")
@@ -195,6 +198,11 @@ def cmd_doctor() -> int:
         print(f"  {ok_mark} 'agy-hud' found on PATH: {which_bin}")
     else:
         print(f"  {warn_mark} 'agy-hud' not on current shell PATH (check ~/.local/bin)")
+    which_worker = shutil.which("agy-worker")
+    if which_worker:
+        print(f"  {ok_mark} 'agy-worker' found on PATH: {which_worker}")
+    else:
+        print(f"  {warn_mark} 'agy-worker' not on current shell PATH (run 'agy-hud install')")
 
     # 6. Render latency benchmark
     t0 = time.perf_counter()
@@ -266,35 +274,75 @@ def cmd_install() -> int:
         f.write("\n")
 
     repo_root = get_repo_root()
-    src_skill = os.path.join(repo_root, "skills", "agy-hud")
-    dst_skill = os.path.expanduser("~/.gemini/config/skills/agy-hud")
-    if os.path.isdir(src_skill):
-        os.makedirs(os.path.dirname(dst_skill), exist_ok=True)
-        if os.path.islink(dst_skill) or os.path.exists(dst_skill):
-            if os.path.islink(dst_skill):
-                os.unlink(dst_skill)
-            else:
-                shutil.rmtree(dst_skill)
-        shutil.copytree(src_skill, dst_skill)
+    plugins_dir = os.path.expanduser("~/.gemini/config/plugins")
+    os.makedirs(plugins_dir, exist_ok=True)
+    plugin_link = os.path.join(plugins_dir, "agy-hud")
+    if os.path.abspath(repo_root) != os.path.abspath(plugin_link):
+        if os.path.islink(plugin_link):
+            os.unlink(plugin_link)
+        elif os.path.isdir(plugin_link):
+            shutil.rmtree(plugin_link)
+        elif os.path.exists(plugin_link):
+            os.unlink(plugin_link)
+        os.symlink(repo_root, plugin_link)
+
+    # Remove legacy standalone skill copy & standalone agy-worker plugin (now bundled in agy-hud)
+    for legacy_path in (
+        os.path.expanduser("~/.gemini/config/skills/agy-hud"),
+        os.path.join(plugins_dir, "agy-worker"),
+    ):
+        if os.path.islink(legacy_path):
+            os.unlink(legacy_path)
+        elif os.path.isdir(legacy_path):
+            shutil.rmtree(legacy_path)
+
+    # Enable unified agy-hud plugin in ~/.gemini/config/config.json
+    agy_cfg_path = os.path.expanduser("~/.gemini/config/config.json")
+    if os.path.isfile(agy_cfg_path):
+        try:
+            with open(agy_cfg_path, "r", encoding="utf-8") as f:
+                agy_cfg = json.load(f)
+            if isinstance(agy_cfg, dict):
+                pl = agy_cfg.setdefault("plugins", {})
+                if isinstance(pl, dict):
+                    pl.pop("agy-worker", None)
+                    pl["agy-hud"] = {"enabled": True}
+                    with open(agy_cfg_path, "w", encoding="utf-8") as f:
+                        json.dump(agy_cfg, f, indent=2, ensure_ascii=False)
+                        f.write("\n")
+        except Exception:
+            pass
 
     local_bin_dir = os.path.expanduser("~/.local/bin")
     os.makedirs(local_bin_dir, exist_ok=True)
     symlink_target = os.path.join(local_bin_dir, "agy-hud")
-    try:
-        if os.path.abspath(bin_path) != os.path.abspath(symlink_target):
-            if os.path.islink(symlink_target) or os.path.exists(symlink_target):
-                os.unlink(symlink_target)
-            os.symlink(bin_path, symlink_target)
-    except Exception:
-        pass
+    worker_bin_src = os.path.join(repo_root, "bin", "agy-worker")
+    if os.path.isfile(worker_bin_src):
+        os.chmod(worker_bin_src, 0o755)
+    for link_name, src_path in (
+        ("agy-hud", bin_path),
+        ("agy-worker", worker_bin_src),
+        ("devin-worker", worker_bin_src),
+    ):
+        if not os.path.isfile(src_path):
+            continue
+        dst = os.path.join(local_bin_dir, link_name)
+        try:
+            if os.path.abspath(src_path) != os.path.abspath(dst):
+                if os.path.islink(dst) or os.path.exists(dst):
+                    os.unlink(dst)
+                os.symlink(src_path, dst)
+        except Exception:
+            pass
 
-    print(f"\033[32m✓ AGY-Hud v{__version__} installed successfully!\033[0m")
+    print(f"\033[32m✓ AGY-Hud v{__version__} (HUD + Worker Delegation) installed successfully!\033[0m")
     print(f"  • StatusLine wired in: {AGY_SETTINGS_PATH}")
+    print(f"  • Unified plugin:      {plugin_link}")
     print(f"  • HUD Config file:     {CONFIG_PATH}")
-    print(f"  • CLI executable:      {symlink_target}")
+    print(f"  • CLI executables:     {symlink_target}, agy-worker (alias: devin-worker)")
     print()
     cmd_preview(show_all=False)
-    print("\nTip: Run \033[36magy-hud config\033[0m anytime to open the interactive settings menu.")
+    print("\nTip: Run \033[36magy-hud config\033[0m for HUD settings, or \033[36magy-worker config show\033[0m for worker settings.")
     return 0
 
 
@@ -312,13 +360,33 @@ def cmd_uninstall() -> int:
             print(f"⚠ Could not update {AGY_SETTINGS_PATH}: {exc}", file=sys.stderr)
             return 1
 
-    dst_skill = os.path.expanduser("~/.gemini/config/skills/agy-hud")
-    if os.path.islink(dst_skill):
-        os.unlink(dst_skill)
-    elif os.path.isdir(dst_skill):
-        shutil.rmtree(dst_skill)
+    for rm_path in (
+        os.path.expanduser("~/.gemini/config/plugins/agy-hud"),
+        os.path.expanduser("~/.gemini/config/skills/agy-hud"),
+        os.path.expanduser("~/.local/bin/agy-hud"),
+        os.path.expanduser("~/.local/bin/agy-worker"),
+        os.path.expanduser("~/.local/bin/devin-worker"),
+    ):
+        if os.path.islink(rm_path) or os.path.isfile(rm_path):
+            os.unlink(rm_path)
+        elif os.path.isdir(rm_path):
+            shutil.rmtree(rm_path)
 
-    print("\033[32m✓ AGY-Hud removed from Antigravity settings.json (reverted to default statusline).\033[0m")
+    agy_cfg_path = os.path.expanduser("~/.gemini/config/config.json")
+    if os.path.isfile(agy_cfg_path):
+        try:
+            with open(agy_cfg_path, "r", encoding="utf-8") as f:
+                agy_cfg = json.load(f)
+            if isinstance(agy_cfg, dict) and isinstance(agy_cfg.get("plugins"), dict):
+                if "agy-hud" in agy_cfg["plugins"]:
+                    del agy_cfg["plugins"]["agy-hud"]
+                    with open(agy_cfg_path, "w", encoding="utf-8") as f:
+                        json.dump(agy_cfg, f, indent=2, ensure_ascii=False)
+                        f.write("\n")
+        except Exception:
+            pass
+
+    print("\033[32m✓ AGY-Hud & AGY-Worker removed cleanly.\033[0m")
     return 0
 
 

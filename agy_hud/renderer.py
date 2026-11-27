@@ -7,11 +7,12 @@ import re
 import unicodedata
 from typing import Any, Dict, List, Tuple
 
-from .config import BAR_CHARS, SEPARATORS, THEMES
+from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES
+from .devin_info import format_devin_compact_badge, format_devin_line, get_devin_workers
 from .git_info import get_git_status
 from .transcript import parse_transcript
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
 
 SMOOTH_BLOCKS = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"]
 BRAILLE_STEPS = ["⣀", "⣄", "⣤", "⣦", "⣶", "⣷", "⣿"]
@@ -711,12 +712,18 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                     seg += f" {dim}(↻{sp}{dur}){rst}"
                 quota_segs.append(seg)
 
+    devin_workers = get_devin_workers(CACHE_DIR) if disp.get("showDevin", True) else []
+
     # --- Compact single-line layout ---
     if layout == "compact":
         compact_parts = list(line1_parts)
         compact_parts.append(ctx_seg)
         if quota_segs:
             compact_parts.append(dot_sep.join(quota_segs))
+        if devin_workers:
+            badge = format_devin_compact_badge(devin_workers, pal)
+            if badge:
+                compact_parts.append(badge)
         return sep.join(compact_parts) + "\n"
 
     # --- Expanded / Auto multi-line layout ---
@@ -772,5 +779,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
 
     if activity_parts:
         out_lines.append(sep.join(activity_parts))
+
+    if devin_workers:
+        devin_line = format_devin_line(devin_workers, pal, term_width=term_width)
+        if devin_line:
+            out_lines.append(devin_line)
 
     return "\n".join(out_lines) + "\n"
