@@ -176,12 +176,62 @@ def get_devin_workers(
                     "started_at": started_at,
                     "exit_code": data.get("exit_code"),
                     "changed_files": int(data.get("changed_files") or 0),
+                    "tokens_saved": int(data.get("tokens_saved") or 0),
                     "watch_url": watch_url,
                 }
             )
 
     active.sort(key=lambda w: (0 if w["status"] == "running" else 1, w["started_at"]))
     return active
+
+
+def get_session_worker_savings(
+    cache_dir: str,
+    conversation_id: str = "",
+    scope: str = "session",
+) -> Dict[str, Any]:
+    """Return cumulative offloaded worker tokens for this session (or all sessions if scope='all')."""
+    empty = {"jobs": 0, "saved_tokens": 0, "saved_turns": 0}
+    stats_dir = os.path.join(cache_dir, "agy-workers-stats")
+    if not os.path.isdir(stats_dir):
+        return empty
+
+    scope_mode = (scope or "session").strip().lower()
+    if scope_mode != "all":
+        if not conversation_id:
+            return empty
+        p = os.path.join(stats_dir, f"{conversation_id}.json")
+        if not os.path.isfile(p):
+            return empty
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            return {
+                "jobs": int(d.get("jobs") or 0),
+                "saved_tokens": int(d.get("saved_tokens") or 0),
+                "saved_turns": int(d.get("saved_turns") or 0),
+            }
+        except Exception:
+            return empty
+
+    total_jobs = 0
+    total_tok = 0
+    total_turns = 0
+    try:
+        for entry in os.scandir(stats_dir):
+            if not entry.name.endswith(".json") or not entry.is_file():
+                continue
+            try:
+                with open(entry.path, "r", encoding="utf-8") as fh:
+                    d = json.load(fh)
+                total_jobs += int(d.get("jobs") or 0)
+                total_tok += int(d.get("saved_tokens") or 0)
+                total_turns += int(d.get("saved_turns") or 0)
+            except Exception:
+                continue
+    except OSError:
+        return empty
+    return {"jobs": total_jobs, "saved_tokens": total_tok, "saved_turns": total_turns}
 
 
 def format_devin_compact_badge(workers: List[Dict[str, Any]], pal: Dict[str, str]) -> str:
@@ -283,6 +333,10 @@ def format_devin_line(
             cf = w.get("changed_files", 0)
             if cf > 0:
                 meta_parts.append(f"{cf}f")
+            tsav = int(w.get("tokens_saved") or 0)
+            if tsav > 0:
+                t_str = f"{tsav / 1_000_000:.1f}M" if tsav >= 1_000_000 else (f"{tsav / 1_000:.0f}k" if tsav >= 10_000 else f"{tsav / 1_000:.1f}k")
+                meta_parts.append(f"-{t_str}")
         else:
             icon = f"{crit}✗{rst}"
             text_col = crit

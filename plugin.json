@@ -1,7 +1,7 @@
 {
   "name": "agy-hud",
   "displayName": "AGY-Hud",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Zero-dependency claude-hud style statusline HUD & multi-backend worker delegation plugin for Google Antigravity CLI (agy): smooth 5h/7d quota bars, context meters, live tool targets, Devin (free SWE-2.1) / Codex / Claude worker dispatch with bypass mode, clickable live-watch terminals, and 8 themes.",
   "author": "lunarhash",
   "homepage": "https://github.com/lunarhash/AGY-Hud",

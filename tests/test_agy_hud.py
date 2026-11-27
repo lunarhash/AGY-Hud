@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.2.1")
+        self.assertEqual(__version__, "1.2.2")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -185,6 +185,35 @@ class TestAGYHud(unittest.TestCase):
             self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_a, scope="session")), 1)
             self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="session")), 0)
             self.assertEqual(len(get_devin_workers(tmp_cache, conversation_id=conv_b, scope="all")), 1)
+
+    def test_token_savings_badge_and_percentage(self) -> None:
+        import agy_hud.renderer as renderer_mod
+
+        conv_id = "22222222-3333-4444-5555-666666666666"
+        with tempfile.TemporaryDirectory() as tmp_cache:
+            sdir = os.path.join(tmp_cache, "agy-workers-stats")
+            os.makedirs(sdir, exist_ok=True)
+            with open(os.path.join(sdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"conversation_id": conv_id, "jobs": 2, "saved_tokens": 100000, "saved_turns": 5}, fh)
+
+            orig_cache = renderer_mod.CACHE_DIR
+            renderer_mod.CACHE_DIR = tmp_cache
+            try:
+                state = copy.deepcopy(self.sample_state)
+                state["conversation_id"] = conv_id
+                # 100k main tokens + 100k saved tokens -> 50% saved
+                state["context_window"] = {"total_input_tokens": 90000, "total_output_tokens": 10000, "context_window_size": 1048576, "used_percentage": 10.0}
+                cfg_en = copy.deepcopy(DEFAULT_CONFIG)
+                cfg_en["language"] = "en"
+                out_en = strip_ansi(render_hud(state, cfg_en))
+                self.assertIn("⚡ saved 100k (50%)", out_en)
+
+                cfg_zh = copy.deepcopy(DEFAULT_CONFIG)
+                cfg_zh["language"] = "zh"
+                out_zh = strip_ansi(render_hud(state, cfg_zh))
+                self.assertIn("⚡ 省100k (50%)", out_zh)
+            finally:
+                renderer_mod.CACHE_DIR = orig_cache
 
 
 if __name__ == "__main__":

@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.2 (2026-11-27)
+
+### New Features
+- **Live Token Savings & Ratio Badge (`⚡ saved 84k (46%)` / `⚡ 省84k (46%)`)**: Automatically measures exact offloaded worker tokens (from Devin's local SQLite `sessions.db` per-turn telemetry, with fallback estimator for Codex/Claude) and compares them against the active main model's cumulative session tokens (`transcript.jsonl`) to display both total saved tokens and savings percentage directly in AGY-Hud (`display.showSavings`, enabled by default).
+- **Per-Job Saved Token Tag**: Completed worker rows now also include the offloaded token volume (e.g. `✓ Task (26s · 1f · -84k)`).
+
+---
+
 ## v1.2.1 (2026-11-27)
 
 ### Fixes & Improvements

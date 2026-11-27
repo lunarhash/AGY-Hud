@@ -27,6 +27,7 @@ import re
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -39,7 +40,9 @@ HUD_CONFIG_DIR = os.environ.get(
     os.path.expanduser("~/.gemini/antigravity-cli/agy-hud"),
 )
 STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-workers")
+STATS_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "agy-workers-stats")
 LEGACY_STATE_DIR = os.path.join(HUD_CONFIG_DIR, ".cache", "devin-workers")
+DEVIN_SESSIONS_DB = os.path.expanduser("~/.local/share/devin/cli/sessions.db")
 CONFIG_PATH = os.path.expanduser("~/.gemini/config/agy-worker.json")
 LOG_DIR = "/tmp/agy-workers"
 
@@ -169,6 +172,140 @@ def _fmt_elapsed(seconds: float) -> str:
         return f"{m}m{rem:02d}s"
     h, m = divmod(m, 60)
     return f"{h}h{m:02d}m"
+
+
+def _fmt_tokens(n: float) -> str:
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.2f}M"
+    if n >= 10_000:
+        return f"{n / 1_000:.0f}k"
+    if n >= 1_000:
+        return f"{n / 1_000:.1f}k"
+    return str(int(round(n)))
+
+
+def _measure_devin_tokens(cwd: str, model: str, started_at: float) -> Optional[Dict[str, Any]]:
+    """Read exact per-turn input tokens & output volume from Devin's local SQLite DB (read-only, indexed)."""
+    if not os.path.isfile(DEVIN_SESSIONS_DB):
+        return None
+    target_cwd = os.path.realpath(cwd)
+    try:
+        conn = sqlite3.connect(f"file:{DEVIN_SESSIONS_DB}?mode=ro", uri=True, timeout=2.0)
+        try:
+            cur = conn.cursor()
+            rows = cur.execute(
+                "SELECT id, working_directory, model, created_at "
+                "FROM sessions ORDER BY last_activity_at DESC LIMIT 20"
+            ).fetchall()
+            matched_sid = None
+            for sid, wdir, mdl, created in rows:
+                try:
+                    w_real = os.path.realpath(str(wdir or ""))
+                except Exception:
+                    w_real = str(wdir or "")
+                if w_real == target_cwd and float(created or 0) >= (started_at - 15.0):
+                    if not mdl or str(mdl).lower() == model.lower():
+                        matched_sid = sid
+                        break
+                    if matched_sid is None:
+                        matched_sid = sid
+            if not matched_sid:
+                return None
+
+            node_rows = cur.execute(
+                "SELECT json_extract(metadata, '$.num_tokens_preceding'), length(chat_message) "
+                "FROM message_nodes "
+                "WHERE session_id = ? AND json_extract(metadata, '$.num_tokens_preceding') IS NOT NULL",
+                (matched_sid,),
+            ).fetchall()
+            if not node_rows:
+                return None
+            in_tok = sum(int(r[0] or 0) for r in node_rows)
+            out_tok = sum(max(1, int(r[1] or 0) // 4) for r in node_rows)
+            return {
+                "turns": len(node_rows),
+                "input_tokens": in_tok,
+                "output_tokens": out_tok,
+                "total_tokens": in_tok + out_tok,
+                "exact": True,
+            }
+        finally:
+            conn.close()
+    except Exception:
+        return None
+
+
+def _estimate_fallback_tokens(prompt_bytes: int, log_path: str, cwd: str) -> Dict[str, Any]:
+    """Conservative fallback estimate when exact backend DB telemetry isn't available."""
+    log_bytes = 0
+    try:
+        log_bytes = os.path.getsize(log_path)
+    except OSError:
+        pass
+    diff_bytes = 0
+    try:
+        res = subprocess.run(["git", "diff"], cwd=cwd, capture_output=True, text=True, timeout=2)
+        if res.returncode == 0:
+            diff_bytes = len(res.stdout.encode("utf-8", errors="ignore"))
+    except Exception:
+        pass
+    in_tok = max(300, prompt_bytes // 3)
+    out_tok = max(200, (log_bytes + diff_bytes) // 4)
+    return {
+        "turns": 1,
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "total_tokens": in_tok + out_tok,
+        "exact": False,
+    }
+
+
+def _record_session_savings(
+    conv_id: str,
+    cwd: str,
+    backend: str,
+    model: str,
+    usage: Dict[str, Any],
+) -> None:
+    """Accumulate offloaded worker tokens per Antigravity conversation for AGY-Hud display."""
+    key = conv_id if conv_id else "_global"
+    os.makedirs(STATS_DIR, exist_ok=True)
+    stats_path = os.path.join(STATS_DIR, f"{key}.json")
+    cur: Dict[str, Any] = {
+        "conversation_id": conv_id,
+        "cwd": cwd,
+        "jobs": 0,
+        "saved_tokens": 0,
+        "saved_input_tokens": 0,
+        "saved_output_tokens": 0,
+        "saved_turns": 0,
+        "backends": {},
+        "updated_at": time.time(),
+    }
+    try:
+        if os.path.isfile(stats_path):
+            with open(stats_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
+            if isinstance(loaded, dict):
+                cur.update(loaded)
+    except Exception:
+        pass
+
+    tot = int(usage.get("total_tokens") or 0)
+    cur["jobs"] = int(cur.get("jobs") or 0) + 1
+    cur["saved_tokens"] = int(cur.get("saved_tokens") or 0) + tot
+    cur["saved_input_tokens"] = int(cur.get("saved_input_tokens") or 0) + int(usage.get("input_tokens") or 0)
+    cur["saved_output_tokens"] = int(cur.get("saved_output_tokens") or 0) + int(usage.get("output_tokens") or 0)
+    cur["saved_turns"] = int(cur.get("saved_turns") or 0) + int(usage.get("turns") or 1)
+    cur["updated_at"] = time.time()
+    backends = cur.get("backends") if isinstance(cur.get("backends"), dict) else {}
+    bkey = f"{backend}:{model}"
+    backends[bkey] = int(backends.get(bkey) or 0) + tot
+    cur["backends"] = backends
+    try:
+        _atomic_write_json(stats_path, cur)
+    except Exception:
+        pass
 
 
 def _write_watch_launcher(
@@ -797,10 +934,26 @@ def main(argv: Optional[List[str]] = None) -> int:
         else:
             changed_count = len(after_files)
 
+    prompt_bytes = 0
+    if args.prompt:
+        prompt_bytes = len(args.prompt.encode("utf-8", errors="ignore"))
+    elif args.prompt_file:
+        try:
+            prompt_bytes = os.path.getsize(args.prompt_file)
+        except OSError:
+            pass
+
+    usage: Dict[str, Any] = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "exact": False}
+    if exit_code == 0:
+        measured = _measure_devin_tokens(cwd, model, started_at) if backend == "devin" else None
+        usage = measured or _estimate_fallback_tokens(prompt_bytes, log_path, cwd)
+        _record_session_savings(conv_id, cwd, backend, model, usage)
+
     state["status"] = "done" if exit_code == 0 else "failed"
     state["finished_at"] = finished_at
     state["exit_code"] = exit_code
     state["changed_files"] = changed_count
+    state["tokens_saved"] = int(usage.get("total_tokens") or 0)
     state["watch_url"] = ""
     _atomic_write_json(state_path, state)
     if watch_server is not None:
@@ -812,9 +965,14 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     elapsed_str = _fmt_elapsed(finished_at - started_at)
     status_word = "DONE" if exit_code == 0 else f"FAILED (exit {exit_code})"
+    tok_info = (
+        f" | saved={_fmt_tokens(usage['total_tokens'])} ({usage['turns']} turns)"
+        if usage.get("total_tokens", 0) > 0
+        else ""
+    )
     print(
         f"[agy-worker] {status_word} | backend={backend} | model={model} | task={task_label} "
-        f"| elapsed={elapsed_str} | changed_files={changed_count}"
+        f"| elapsed={elapsed_str} | changed_files={changed_count}{tok_info}"
     )
     print(f"[agy-worker] watch: {watch_path} | log: {log_path}")
 

@@ -8,7 +8,13 @@ import unicodedata
 from typing import Any, Dict, List, Tuple
 
 from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES
-from .devin_info import extract_conversation_id, format_devin_compact_badge, format_devin_line, get_devin_workers
+from .devin_info import (
+    extract_conversation_id,
+    format_devin_compact_badge,
+    format_devin_line,
+    get_devin_workers,
+    get_session_worker_savings,
+)
 from .git_info import get_git_status
 from .transcript import parse_transcript
 
@@ -53,6 +59,7 @@ I18N = {
         "tasks": "tasks",
         "cache": "cache",
         "turns": "turns",
+        "saved": "saved",
     },
     "zh": {
         "ctx_long": "上下文",
@@ -69,6 +76,7 @@ I18N = {
         "tasks": "任务",
         "cache": "缓存",
         "turns": "轮",
+        "saved": "省",
     },
     "zh-tw": {
         "ctx_long": "上下文",
@@ -85,6 +93,7 @@ I18N = {
         "tasks": "任務",
         "cache": "快取",
         "turns": "輪",
+        "saved": "省",
     },
     "ja": {
         "ctx_long": "コンテキスト",
@@ -101,6 +110,7 @@ I18N = {
         "tasks": "タスク",
         "cache": "キャッシュ",
         "turns": "ターン",
+        "saved": "節約",
     },
     "ko": {
         "ctx_long": "컨텍스트",
@@ -117,6 +127,7 @@ I18N = {
         "tasks": "작업",
         "cache": "캐시",
         "turns": "턴",
+        "saved": "절약",
     },
     "es": {
         "ctx_long": "Contexto",
@@ -133,6 +144,7 @@ I18N = {
         "tasks": "tareas",
         "cache": "caché",
         "turns": "turnos",
+        "saved": "ahorrado",
     },
     "ru": {
         "ctx_long": "Контекст",
@@ -149,6 +161,7 @@ I18N = {
         "tasks": "задач",
         "cache": "кэш",
         "turns": "ходов",
+        "saved": "экон.",
     },
 }
 
@@ -506,6 +519,16 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             effort = m_paren.group(1).lower()
         model_name = model_name[: m_paren.start()].strip()
 
+    # Optional worker savings lookup (fast <0.1ms stat check when no worker used)
+    hud_conv_id = extract_conversation_id(data)
+    worker_scope = str(disp.get("workerScope") or "session")
+    worker_savings = (
+        get_session_worker_savings(CACHE_DIR, conversation_id=hud_conv_id, scope=worker_scope)
+        if disp.get("showSavings", True)
+        else {"jobs": 0, "saved_tokens": 0, "saved_turns": 0}
+    )
+    saved_tokens = int(worker_savings.get("saved_tokens") or 0)
+
     # Optional transcript inspection (cached by size & mtime_ns)
     agent_state = str(data.get("agent_state") or "idle").strip().lower()
     is_working = bool(agent_state and agent_state != "idle")
@@ -513,6 +536,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     want_tools = (show_tools_cfg is True) or (show_tools_cfg == "working" and is_working)
     need_transcript = bool(
         want_tools
+        or saved_tokens > 0
         or disp.get("showAgents", True)
         or disp.get("showDuration", False)
         or disp.get("showCache", False)
@@ -528,6 +552,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             "running_tools": [],
             "subagents": [],
             "cache_hit_pct": None,
+            "total_tokens": 0,
         }
     )
 
@@ -594,6 +619,20 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         if task_count > 0:
             t_word = tr["tasks"] if task_count != 1 else tr["task"]
             line1_parts.append(f"{warn}⚙ {task_count} {t_word}{rst}")
+
+    if saved_tokens > 0:
+        cw_pre = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
+        main_tokens = int(tx_info.get("total_tokens") or 0)
+        if main_tokens <= 0:
+            main_tokens = int(float(cw_pre.get("total_input_tokens") or 0) + float(cw_pre.get("total_output_tokens") or 0))
+        if main_tokens <= 0 and float(cw_pre.get("context_window_size") or 0) > 0 and cw_pre.get("used_percentage") is not None:
+            main_tokens = int((float(cw_pre["used_percentage"]) / 100.0) * float(cw_pre["context_window_size"]))
+        denom = main_tokens + saved_tokens
+        saved_pct = (saved_tokens / denom) * 100.0 if denom > 0 else 100.0
+        saved_pct = max(0.1, min(99.9, saved_pct))
+        saved_lbl = tr.get("saved", "saved")
+        sp = "" if lang in ("zh", "zh-tw") else " "
+        line1_parts.append(f"{ok}⚡ {saved_lbl}{sp}{fmt_tokens(saved_tokens)} ({saved_pct:.0f}%){rst}")
 
     if is_working:
         line1_parts.append(f"{ok}● {agent_state}{rst}")
@@ -714,8 +753,6 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
 
     ws_obj = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
     hud_cwd = str(ws_obj.get("current_dir") or data.get("cwd") or "")
-    hud_conv_id = extract_conversation_id(data)
-    worker_scope = str(disp.get("workerScope") or "session")
     devin_workers = (
         get_devin_workers(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
         if disp.get("showDevin", True)

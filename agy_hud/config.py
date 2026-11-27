@@ -54,6 +54,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "showToolTargets": True,   # Show active target filename / command summary
         "showAgents": True,
         "showDevin": True,
+        "showSavings": True,        # Show estimated tokens & % saved vs running 100% on main model
         "workerScope": "session",   # "session" (current chat only) | "workspace" | "all"
         "showTasks": True,
         "showTurns": False,

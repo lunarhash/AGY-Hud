@@ -61,6 +61,7 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
         "running_tools": [],     # List[Tuple[str, str]] -> (tool_name, target)
         "subagents": [],         # List[Dict[str, str]]
         "cache_hit_pct": None,   # float | None
+        "total_tokens": 0,       # Cumulative main-model input + cache_read + output tokens
     }
     if not transcript_path or not os.path.isfile(transcript_path):
         return empty
@@ -119,14 +120,16 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
         last_planner_tools: List[Tuple[str, str]] = []
         generic_after_last_planner = 0
         latest_cache_pct = None
+        total_tokens = 0
 
         for idx, line in enumerate(lines):
             if '"USER_INPUT"' in line:
                 turn_count += 1
 
             has_tools = '"tool_calls"' in line
+            is_planner = '"PLANNER_RESPONSE"' in line
             is_tail = idx >= len(lines) - 6
-            if not has_tools and not is_tail:
+            if not has_tools and not is_planner and not is_tail:
                 continue
 
             try:
@@ -138,6 +141,8 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
             if step_type == "PLANNER_RESPONSE":
                 in_tok = float(obj.get("input_tokens") or 0)
                 cache_tok = float(obj.get("cache_read_tokens") or 0)
+                out_tok = float(obj.get("output_tokens") or 0)
+                total_tokens += int(in_tok + cache_tok + out_tok)
                 if (in_tok + cache_tok) > 0:
                     latest_cache_pct = (cache_tok / (in_tok + cache_tok)) * 100.0
 
@@ -189,6 +194,7 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
             "running_tools": running_tools,
             "subagents": subagents[-3:],
             "cache_hit_pct": latest_cache_pct,
+            "total_tokens": total_tokens,
         }
 
         try:
