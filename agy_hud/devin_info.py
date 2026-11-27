@@ -197,6 +197,7 @@ def get_devin_workers(
                     "exit_code": data.get("exit_code"),
                     "changed_files": int(data.get("changed_files") or 0),
                     "tokens_saved": int(data.get("tokens_saved") or 0),
+                    "live_tokens": int(data.get("live_tokens") or 0),
                     "watch_url": watch_url,
                 }
             )
@@ -208,32 +209,32 @@ def get_devin_workers(
 def get_session_worker_savings(
     cache_dir: str,
     conversation_id: str = "",
+    cwd: str = "",
     scope: str = "session",
 ) -> Dict[str, Any]:
-    """Return cumulative offloaded worker tokens for this session (or all sessions if scope='all')."""
+    """Return cumulative offloaded worker tokens for this session (or cwd fallback / all)."""
     empty = {"jobs": 0, "saved_tokens": 0, "saved_turns": 0}
     stats_dir = os.path.join(cache_dir, "agy-workers-stats")
     if not os.path.isdir(stats_dir):
         return empty
 
     scope_mode = (scope or "session").strip().lower()
-    if scope_mode != "all":
-        if not conversation_id:
-            return empty
+    if scope_mode != "all" and conversation_id:
         p = os.path.join(stats_dir, f"{conversation_id}.json")
-        if not os.path.isfile(p):
-            return empty
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-            return {
-                "jobs": int(d.get("jobs") or 0),
-                "saved_tokens": int(d.get("saved_tokens") or 0),
-                "saved_turns": int(d.get("saved_turns") or 0),
-            }
-        except Exception:
-            return empty
+        if os.path.isfile(p):
+            try:
+                with open(p, "r", encoding="utf-8") as fh:
+                    d = json.load(fh)
+                return {
+                    "jobs": int(d.get("jobs") or 0),
+                    "saved_tokens": int(d.get("saved_tokens") or 0),
+                    "saved_turns": int(d.get("saved_turns") or 0),
+                }
+            except Exception:
+                return empty
+        return empty
 
+    now = time.time()
     total_jobs = 0
     total_tok = 0
     total_turns = 0
@@ -244,6 +245,14 @@ def get_session_worker_savings(
             try:
                 with open(entry.path, "r", encoding="utf-8") as fh:
                     d = json.load(fh)
+                if scope_mode != "all":
+                    # Fallback when statusLine payload lacks conversation_id: match recent (<=12h) same-workspace stats
+                    if not cwd:
+                        continue
+                    s_cwd = str(d.get("cwd") or "").strip()
+                    updated = float(d.get("updated_at") or 0.0)
+                    if not s_cwd or not _same_or_child_dir(s_cwd, cwd) or (now - updated) > 43200.0:
+                        continue
                 total_jobs += int(d.get("jobs") or 0)
                 total_tok += int(d.get("saved_tokens") or 0)
                 total_turns += int(d.get("saved_turns") or 0)
@@ -326,16 +335,16 @@ def format_devin_line(
     shown = workers[:3]
     extra = len(workers) - len(shown)
 
-    has_url = any(w.get("watch_url") for w in shown)
-    url_budget = 24 if (has_url and len(shown) == 1) else (16 if has_url else 0)
-    avail = max(term_width - 34 - url_budget, 24)
-    per_task_cols = max(10, min(26, (avail // max(1, len(shown))) - 8))
+    # Exact width budget: ALWAYS reserve full space for header + URL + meta so URL never clips!
+    header_plain = re.sub(r"\x1b\[[0-9;]*m", "", header)
+    header_cols = sum(_char_width(ch) for ch in header_plain) + 1
+    row_budget = max(term_width - 2 - header_cols, 36)
+    per_slot = row_budget // max(1, len(shown))
 
     items: List[str] = []
     for w in shown:
         st = w["status"]
         dur = _fmt_elapsed(w["elapsed"])
-        title = _truncate_display(w["task"], per_task_cols)
         meta_parts: List[str] = []
         if not single_pair:
             be_lbl = BACKEND_LABELS.get(w.get("backend", "devin"), w.get("backend", "devin"))
@@ -347,19 +356,23 @@ def format_devin_line(
 
         action_seg = ""
         stall_seg = ""
+        watch_url = w.get("watch_url", "")
+        url_cols = (len(watch_url) + 1) if watch_url else 0
+
         if st == "running":
             icon = f"{warn}{spin}{rst}"
             text_col = lbl
-            cur_act = w.get("current_action", "")
-            if cur_act and len(shown) == 1:
-                action_seg = f" {dim}· {_truncate_display(cur_act, 24)}{rst}"
             idle_s = int(w.get("idle_seconds") or 0)
             if idle_s >= STALL_WARN_SECONDS:
                 stall_lbl = "停滞" if is_zh else "idle"
-                stall_seg = f" {warn}⚠ {stall_lbl} {_fmt_elapsed(idle_s)}{rst}"
+                stall_txt = f"⚠ {stall_lbl} {_fmt_elapsed(idle_s)}"
+                stall_seg = f" {warn}{stall_txt}{rst}"
+            else:
+                stall_txt = ""
         elif st == "done":
             icon = f"{ok}✓{rst}"
             text_col = ok
+            stall_txt = ""
             cf = w.get("changed_files", 0)
             if cf > 0:
                 meta_parts.append(f"{cf}f")
@@ -374,20 +387,36 @@ def format_devin_line(
         elif st == "timeout":
             icon = f"{crit}⏱{rst}"
             text_col = crit
+            stall_txt = ""
             meta_parts.append("timeout")
         elif st == "killed":
             icon = f"{crit}✗{rst}"
             text_col = crit
+            stall_txt = ""
             meta_parts.append("killed")
         else:
             icon = f"{crit}✗{rst}"
             text_col = crit
+            stall_txt = ""
             ec = w.get("exit_code")
             if ec is not None:
                 meta_parts.append(f"exit {ec}")
 
-        meta = f"{dim}({' · '.join(meta_parts)}){rst}"
-        watch_url = w.get("watch_url", "")
+        meta_plain = f"({' · '.join(meta_parts)})"
+        stall_cols = (sum(_char_width(ch) for ch in stall_txt) + 1) if stall_txt else 0
+        fixed_cols = 3 + len(meta_plain) + 1 + stall_cols + url_cols + (3 if len(shown) > 1 else 0)
+        rem_cols = max(8, per_slot - fixed_cols)
+
+        cur_act = w.get("current_action", "") if st == "running" else ""
+        if cur_act and len(shown) == 1 and rem_cols >= 26:
+            task_cols = max(10, min(20, rem_cols // 2))
+            act_cols = max(8, rem_cols - task_cols - 3)
+            title = _truncate_display(w["task"], task_cols)
+            action_seg = f" {dim}· {_truncate_display(cur_act, act_cols)}{rst}"
+        else:
+            title = _truncate_display(w["task"], min(28, rem_cols))
+
+        meta = f"{dim}{meta_plain}{rst}"
         url_part = f" {acc}{watch_url}{rst}" if watch_url else ""
         items.append(f"{icon} {text_col}{title}{rst}{action_seg} {meta}{stall_seg}{url_part}")
 

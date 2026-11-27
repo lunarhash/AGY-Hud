@@ -37,7 +37,7 @@ class TestAGYHud(unittest.TestCase):
         }
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.5.0")
+        self.assertEqual(__version__, "1.5.1")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -260,6 +260,49 @@ class TestAGYHud(unittest.TestCase):
         self.assertIn("⚠ idle 1m15s", plain_en)
         plain_zh = strip_ansi(format_devin_line(stalled_worker, pal, term_width=120, lang="zh"))
         self.assertIn("⚠ 停滞 1m15s", plain_zh)
+
+        # Narrow terminal must NEVER clip the clickable http://127.0.0.1:<port> URL
+        narrow_line = format_devin_line(stalled_worker, pal, term_width=86, lang="en")
+        narrow_plain = strip_ansi(narrow_line)
+        self.assertIn("http://127.0.0.1:54321", narrow_plain)
+        self.assertLessEqual(display_width(narrow_line), 92)
+
+    def test_live_running_tokens_and_cwd_fallback_savings(self) -> None:
+        import time
+        import agy_hud.renderer as renderer_mod
+
+        with tempfile.TemporaryDirectory() as tmp_cache:
+            wdir = os.path.join(tmp_cache, "agy-workers")
+            os.makedirs(wdir, exist_ok=True)
+            with open(os.path.join(wdir, "live1.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "id": "live1",
+                        "pid": os.getpid(),
+                        "backend": "devin",
+                        "model": "swe-2-1-max",
+                        "task": "大重构",
+                        "cwd": "/tmp/demo-repo",
+                        "status": "running",
+                        "started_at": time.time() - 30,
+                        "live_tokens": 300000,
+                        "watch_url": "http://127.0.0.1:61234",
+                    },
+                    fh,
+                )
+            orig_cache = renderer_mod.CACHE_DIR
+            renderer_mod.CACHE_DIR = tmp_cache
+            try:
+                state = copy.deepcopy(self.sample_state)
+                state["cwd"] = "/tmp/demo-repo"
+                state["context_window"] = {"total_input_tokens": 90000, "total_output_tokens": 10000, "context_window_size": 1048576, "used_percentage": 10.0}
+                cfg = copy.deepcopy(DEFAULT_CONFIG)
+                cfg["display"]["checkUpdates"] = False
+                out = strip_ansi(render_hud(state, cfg))
+                # 300k live saved / (100k main + 300k saved) = 75%
+                self.assertIn("⚡ W:75% (-300k)", out)
+            finally:
+                renderer_mod.CACHE_DIR = orig_cache
 
     def test_github_update_checker_cached(self) -> None:
         import time

@@ -522,16 +522,26 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             effort = m_paren.group(1).lower()
         model_name = model_name[: m_paren.start()].strip()
 
-    # Optional worker savings & per-session mode lookup (<0.1ms stat check when unused)
+    # Optional worker savings, live running tokens & per-session mode lookup (<0.1ms)
+    ws_obj = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
+    hud_cwd = str(ws_obj.get("current_dir") or data.get("cwd") or "")
     hud_conv_id = extract_conversation_id(data)
     worker_scope = str(disp.get("workerScope") or "session")
     session_wmode = get_session_worker_mode(CACHE_DIR, conversation_id=hud_conv_id)
+    devin_workers = (
+        get_devin_workers(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
+        if disp.get("showDevin", True)
+        else []
+    )
     worker_savings = (
-        get_session_worker_savings(CACHE_DIR, conversation_id=hud_conv_id, scope=worker_scope)
+        get_session_worker_savings(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
         if disp.get("showSavings", True)
         else {"jobs": 0, "saved_tokens": 0, "saved_turns": 0}
     )
-    saved_tokens = int(worker_savings.get("saved_tokens") or 0)
+    live_running_tokens = sum(
+        int(w.get("live_tokens") or 0) for w in devin_workers if w.get("status") == "running"
+    )
+    saved_tokens = int(worker_savings.get("saved_tokens") or 0) + live_running_tokens
 
     # Optional transcript inspection (cached by size & mtime_ns)
     agent_state = str(data.get("agent_state") or "idle").strip().lower()
@@ -775,14 +785,6 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                     sp = " " if wide else ""
                     seg += f" {dim}(↻{sp}{dur}){rst}"
                 quota_segs.append(seg)
-
-    ws_obj = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
-    hud_cwd = str(ws_obj.get("current_dir") or data.get("cwd") or "")
-    devin_workers = (
-        get_devin_workers(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
-        if disp.get("showDevin", True)
-        else []
-    )
 
     # --- Compact single-line layout ---
     if layout == "compact":

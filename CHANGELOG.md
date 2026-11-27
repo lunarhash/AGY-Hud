@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.5.1 (2026-11-27)
+
+### Fixes
+- **Real-Time Live Token Savings Display**: AGY-Hud now includes `live_tokens` from currently running workers right on Line 1 (`⚡ W:xx% (-xxxk)`) — updating live every 1.5s while Devin works instead of waiting until exit — and falls back to recent (≤12h) workspace-matched stats if `conversation_id` is omitted from the statusLine payload.
+- **Record Real Work Even on Max Timeout**: When Devin executes real turns (e.g. 2.35M tokens across 32 turns) and hits `maxTimeout`, those real offloaded tokens are now properly recorded in session savings. Default `maxTimeout` raised from `900s` (15m) to `1800s` (30m) so healthy long refactors aren't cut off mid-test.
+- **Never Clip Clickable Watch URL**: Line 3 now reserves exact columns for `http://127.0.0.1:<port>` first, dynamically trimming task/action labels on narrow terminals so the URL never gets cut off to `http:`.
+
+---
+
 ## v1.5.0 (2026-11-27)
 
 ### UX & Live-Watch Upgrade

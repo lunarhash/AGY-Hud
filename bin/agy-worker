@@ -59,7 +59,7 @@ DEFAULT_USER_CONFIG: Dict[str, Any] = {
     "notifyOnDone": True,                 # macOS native desktop notification on completion/timeout
     "terminal": "auto",                   # auto | ghostty | iterm | terminal
     "idleTimeout": 180,                   # seconds of zero activity before killing hung worker (0 = disabled)
-    "maxTimeout": 900,                    # hard max runtime in seconds (0 = disabled)
+    "maxTimeout": 1800,                   # hard max runtime in seconds (30 min; 0 = disabled)
 }
 
 DEVIN_FREE_MODELS = {
@@ -2018,12 +2018,16 @@ def main(argv: Optional[List[str]] = None) -> int:
             pass
 
     usage: Dict[str, Any] = {"turns": 0, "input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "exact": False}
-    if exit_code == 0 and not live_ctx["kill_requested"]:
-        measured = _probe_devin_live(cwd, model, attempt_started_at, cached_sid=live_ctx.get("devin_sid")) if backend == "devin" else None
-        if measured and measured.get("total_tokens", 0) > 0:
-            usage = measured
-        else:
-            usage = _estimate_fallback_tokens(prompt_bytes, log_path, cwd)
+    measured = (
+        _probe_devin_live(cwd, model, attempt_started_at, cached_sid=live_ctx.get("devin_sid"))
+        if backend == "devin"
+        else None
+    )
+    if measured and measured.get("total_tokens", 0) > 0:
+        usage = measured
+        _record_session_savings(conv_id, cwd, backend, model, usage)
+    elif exit_code == 0 and not live_ctx["kill_requested"]:
+        usage = _estimate_fallback_tokens(prompt_bytes, log_path, cwd)
         _record_session_savings(conv_id, cwd, backend, model, usage)
 
     kill_reason = str(live_ctx.get("kill_reason") or "")
