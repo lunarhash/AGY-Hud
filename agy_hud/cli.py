@@ -4,11 +4,12 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
 from .config import (
@@ -28,7 +29,14 @@ from .config import (
     set_by_dotted_key,
 )
 from .renderer import render_hud
-from .updater import check_for_update_cached, clear_update_cache
+from .updater import (
+    _read_cache_dict,
+    _write_cache_dict,
+    check_for_update_cached,
+    clear_update_cache,
+    fetch_latest_agy_version,
+    is_newer_version,
+)
 
 SAMPLE_STATE: Dict[str, Any] = {
     "cwd": os.getcwd(),
@@ -98,10 +106,28 @@ def cmd_render() -> int:
     return 0
 
 
+def detect_installed_agy_version() -> Tuple[Optional[str], str]:
+    """Locate the local `agy` CLI binary and read its installed version."""
+    fallback = os.path.expanduser("~/.local/bin/agy")
+    agy_bin = shutil.which("agy") or (fallback if os.path.isfile(fallback) else None)
+    if not agy_bin:
+        return None, ""
+    try:
+        proc = subprocess.run([agy_bin, "--version"], capture_output=True, text=True, timeout=4.0)
+        out = (proc.stdout or proc.stderr or "").strip()
+        m = re.search(r"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)", out)
+        return agy_bin, (m.group(1) if m else out.lstrip("vV"))
+    except Exception:
+        return agy_bin, ""
+
+
 def build_preview_state(cols: int) -> Dict[str, Any]:
     sample = copy.deepcopy(SAMPLE_STATE)
     sample["terminal_width"] = cols
     sample["cwd"] = os.getcwd()
+    _, live_ver = detect_installed_agy_version()
+    if live_ver:
+        sample["version"] = live_ver
     sdata = load_agy_settings()
     if isinstance(sdata.get("model"), str) and sdata["model"].strip():
         m_val = sdata["model"].strip()
@@ -168,6 +194,30 @@ def cmd_doctor() -> int:
     # 1. Python
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     print(f"  {ok_mark} Python runtime: {py_ver} ({sys.executable})")
+
+    # 1b. Antigravity CLI (agy) version & live manifest check
+    agy_bin, agy_ver = detect_installed_agy_version()
+    if agy_bin and agy_ver:
+        ucache = _read_cache_dict(CACHE_DIR)
+        agy_latest = str(ucache.get("agy_latest") or "").strip().lstrip("vV")
+        agy_ts = float(ucache.get("agy_checked_at") or 0.0)
+        if not agy_latest or (time.time() - agy_ts) >= 21600.0:
+            fetched = fetch_latest_agy_version(timeout=2.5)
+            if fetched:
+                agy_latest = fetched
+                ucache["agy_checked_at"] = time.time()
+                ucache["agy_latest"] = agy_latest
+                _write_cache_dict(CACHE_DIR, ucache)
+        if agy_latest and is_newer_version(agy_latest, agy_ver):
+            print(f"  {warn_mark} Antigravity CLI (agy): v{agy_ver} → v{agy_latest} available (run 'agy update') [{agy_bin}]")
+        elif agy_latest:
+            print(f"  {ok_mark} Antigravity CLI (agy): v{agy_ver} (up to date, latest=v{agy_latest}) [{agy_bin}]")
+        else:
+            print(f"  {ok_mark} Antigravity CLI (agy): v{agy_ver} [{agy_bin}]")
+    elif agy_bin:
+        print(f"  {warn_mark} Antigravity CLI (agy): found at {agy_bin} (could not read version)")
+    else:
+        print(f"  {warn_mark} Antigravity CLI (agy): not found on PATH")
 
     # 2. Config file
     if os.path.isfile(CONFIG_PATH):
@@ -514,6 +564,8 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Worker Scope 会话隔离范围", "display.workerScope", ["session", "workspace", "all"]),
     ("Check Updates GitHub新版提醒", "display.checkUpdates", [True, False]),
     ("Auto Update 自动静默更新", "display.autoUpdate", [True, False]),
+    ("Show AGY Version 显示agy版本号", "display.showVersion", [True, False]),
+    ("Check AGY Updates 检测agy新版提醒", "display.checkAgyUpdates", [True, False]),
     ("Show Tools 工具调用统计", "display.showTools", ["working", True, False]),
     ("Show Tool Targets 显示操作目标文件", "display.showToolTargets", [True, False]),
     ("Show Subagents 子智能体状态", "display.showAgents", [True, False]),

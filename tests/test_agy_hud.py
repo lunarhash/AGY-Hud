@@ -44,7 +44,7 @@ class TestAGYHud(unittest.TestCase):
             os.environ["ANTIGRAVITY_CONVERSATION_ID"] = self._orig_conv_env
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.9.1")
+        self.assertEqual(__version__, "1.9.2")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -893,6 +893,54 @@ class TestAGYHud(unittest.TestCase):
             self.assertLessEqual(tx["duration_seconds"], 1600.0)
         finally:
             os.unlink(tpath)
+
+    def test_agy_cli_version_display_and_update_check(self) -> None:
+        import time
+        import agy_hud.renderer as renderer_mod
+        from agy_hud.updater import get_agy_manifest_url
+
+        self.assertTrue(get_agy_manifest_url("darwin", "arm64").endswith("/manifests/darwin_arm64.json"))
+        self.assertTrue(get_agy_manifest_url("win32", "AMD64").endswith("/manifests/windows_amd64.json"))
+        self.assertTrue(get_agy_manifest_url("linux", "x86_64").endswith("/manifests/linux_amd64.json"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            now = time.time()
+            with open(os.path.join(tmp, "update-check.json"), "w", encoding="utf-8") as fh:
+                json.dump(
+                    {
+                        "checked_at": now,
+                        "latest": "1.9.2",
+                        "agy_checked_at": now,
+                        "agy_latest": "1.6.5",
+                    },
+                    fh,
+                )
+
+            old_cache = renderer_mod.CACHE_DIR
+            renderer_mod.CACHE_DIR = tmp
+            try:
+                # 1. essential preset (showVersion=False) + older agy -> shows ↑agy v1.6.5
+                state = copy.deepcopy(self.sample_state)
+                state["version"] = "1.6.4"
+                cfg_ess = apply_preset(DEFAULT_CONFIG, "essential")
+                out_ess = strip_ansi(render_hud(state, cfg_ess))
+                self.assertIn("↑agy v1.6.5", out_ess)
+
+                # 2. full preset (showVersion=True) + older agy -> shows v1.6.4→1.6.5
+                cfg_full = apply_preset(DEFAULT_CONFIG, "full")
+                state["terminal_width"] = 124
+                out_full_old = strip_ansi(render_hud(state, cfg_full))
+                self.assertIn("v1.6.4→1.6.5", out_full_old)
+                self.assertNotIn("↑agy v1.6.5", out_full_old)
+
+                # 3. Up-to-date agy (1.6.5): full shows clean v1.6.5, essential stays clean
+                state["version"] = "1.6.5"
+                out_full_ok = strip_ansi(render_hud(state, cfg_full))
+                self.assertIn("v1.6.5", out_full_ok)
+                self.assertNotIn("→", out_full_ok)
+                self.assertNotIn("↑agy", strip_ansi(render_hud(state, cfg_ess)))
+            finally:
+                renderer_mod.CACHE_DIR = old_cache
 
 
 if __name__ == "__main__":

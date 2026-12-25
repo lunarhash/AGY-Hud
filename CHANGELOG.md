@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.9.2 (2026-12-25)
+
+### Antigravity CLI (`agy`) Version Display & Live Update Detection
+- **Non-Blocking `agy` CLI Manifest Version Checker (`agy_hud/updater.py`)**: Checks Google's live platform-specific Antigravity CLI manifest (`darwin_arm64` / `darwin_amd64` / `linux_*` / `windows_*`, with `antigravity.google/api/releases.json` fallback) every 6 hours in a detached background process (`0ms` on the render path).
+- **Line 1 `agy` Version & Unambiguous Update Badges (`agy_hud/renderer.py`, `agy_hud/config.py`)**: Enables `display.showVersion` by default in `full` preset (`v1.6.4`), upgrades inline to amber `v1.6.4→1.6.5` when a newer `agy` CLI ships (or appends `↑agy v1.6.5` in `essential`/`compact` presets when `display.checkAgyUpdates` is enabled), and labels AGY-Hud updates clearly as `↑hud vX.Y.Z`.
+- **`agy-hud doctor`, `preview` & TUI Config Integration (`agy_hud/cli.py`)**: `agy-hud doctor` now inspects your installed `agy --version` against the live latest CLI release, `preview` reflects your real installed `agy` version, and `agy-hud config` exposes `display.showVersion` & `display.checkAgyUpdates`.
+
+---
+
 ## v1.9.1 (2026-12-25)
 
 ### Hotfix: Subagent Multi-Line Prompt Guard, Active Session Duration & Solo Badge Cleanup

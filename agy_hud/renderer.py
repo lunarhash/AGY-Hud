@@ -19,7 +19,7 @@ from .devin_info import (
 )
 from .git_info import get_git_status
 from .transcript import get_swarm_status, parse_transcript, resolve_transcript_path
-from .updater import check_for_update_cached
+from .updater import check_for_agy_update_cached, check_for_update_cached
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
 
@@ -848,6 +848,17 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     # --- Line 1: Model / Mode / Path / Session Telemetry ---
     line1_parts: List[str] = []
 
+    raw_agy_ver = str(data.get("version") or "").strip().lstrip("vV")
+    newer_agy = (
+        check_for_agy_update_cached(
+            CACHE_DIR,
+            raw_agy_ver,
+            enabled=bool(disp.get("checkAgyUpdates", True)),
+        )
+        if raw_agy_ver
+        else None
+    )
+
     model_part_idx: Optional[int] = None
     model_no_tier: Optional[str] = None
     model_ultra_short: str = ""
@@ -859,8 +870,13 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             if tier:
                 tier_str = f" {sec}{tier}{rst}"
         ver_str = ""
-        if disp.get("showVersion", False) and data.get("version"):
-            ver_str = f" {dim}v{data.get('version')}{rst}"
+        ver_keep_narrow = ""
+        if disp.get("showVersion", False) and raw_agy_ver:
+            if newer_agy:
+                ver_str = f" {warn}v{raw_agy_ver}→{newer_agy}{rst}"
+                ver_keep_narrow = ver_str
+            else:
+                ver_str = f" {dim}v{raw_agy_ver}{rst}"
 
         model_part_idx = len(line1_parts)
         if orch_info:
@@ -906,7 +922,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                 core_badge = model_ultra_short
             else:
                 core_badge = f"{acc}[{rst}{sec}Orch{rst}{prefix_sep}{p_disp}{arrow}{e_disp}{acc}]{rst}"
-            model_no_tier = f"{core_badge}{ver_str}"
+            model_no_tier = f"{core_badge}{ver_keep_narrow}"
             line1_parts.append(f"{core_badge}{tier_str}{ver_str}")
         else:
             short_model = model_name
@@ -916,7 +932,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             if disp.get("showEffort", True) and effort:
                 e_col = sec if effort in ("high", "xhigh", "max") else (acc if effort == "medium" else dim)
                 effort_str = f"{dot_sep}{e_col}{effort}{rst}"
-            model_no_tier = f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{ver_str}"
+            model_no_tier = f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{ver_keep_narrow}"
             ultra_short_model = re.sub(r"^Gemini\s+", "", short_model).strip() or short_model
             model_ultra_short = f"{acc}[{rst}{bold}{acc}{ultra_short_model}{rst}{effort_str}{acc}]{rst}"
             line1_parts.append(f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{tier_str}{ver_str}")
@@ -1036,10 +1052,13 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         else:
             line1_parts.append(f"{ok}● {agent_state}{rst}")
 
+    if newer_agy and not disp.get("showVersion", False):
+        line1_parts.append(f"{warn}↑agy v{newer_agy}{rst}")
+
     if disp.get("checkUpdates", True):
         newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True)
         if newer:
-            line1_parts.append(f"{warn}↑v{newer}{rst}")
+            line1_parts.append(f"{warn}↑hud v{newer}{rst}")
 
     # --- Line 2: Context & Quota Gauges ---
     win_size = float(cw.get("context_window_size") or 0)

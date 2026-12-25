@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.9.1-38bdf8?style=flat-square" alt="Version v1.9.1" />
+  <img src="https://img.shields.io/badge/version-v1.9.2-38bdf8?style=flat-square" alt="Version v1.9.2" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -56,7 +56,7 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74
 - **High-Precision Sub-Pixel Gauges (`smooth` & `braille`)**: 80-step Unicode eighth-block (`█▉▊▋▌▍▎▏`) and Braille (`⣿⣷⣧⣇⡇⡆⡄⡀⣀`) progress bars alongside `block`, `dot`, `line`, and `shaded` styles.
 - **Dual Quota Gauges (`5h` + `7d` Weekly), Pace Ticks & Burn-Out ETA**: Displays short-term 5-hour rolling limits and 7-day weekly ceilings side by side with live reset countdowns (`↻`), burn-rate warnings (`⚡`), projected exhaustion ETA (`⚡~1h15m→0%` when burning faster than reset), and in-bar pace target markers (`│`).
 - **Native `agy v1.6+` Telemetry, `/swarm` & MCP Tool Beautification**: Zero-I/O `current_usage` cache%, native running vs completed `subagents`, native `/swarm` roster badge (`🐝 Swarm`), actionable `⚠ Approve` / `📥 +N` / `vim.mode` indicators, clean `agy-fast` & MCP tool names (`FastSearch`, `FastEdit`, `srv:tool`), and resilient Git worktree (`⎇`) / `REBASE` / monorepo timeout fallback.
-- **Two-Stage Context Alerts, Silent Auto-Update & Cache GC**: Amber TTFT warning at `≥200k` (`exceeds_200k_tokens`), high-water `(/compact)` hint, automatic daily background `git pull --ff-only` when GitHub publishes a newer release and the local repo is clean (`display.autoUpdate: true`), daily orphan cache pruning, and `agy-hud clean`.
+- **Two-Stage Context Alerts, `agy` CLI & HUD Update Detection & Cache GC**: Amber TTFT warning at `≥200k` (`exceeds_200k_tokens`), high-water `(/compact)` hint, live Antigravity CLI (`agy`) version display & 6-hour manifest update check (`v1.6.4` / `v1.6.4→1.6.5` / `↑agy v1.6.5`), automatic daily background `git pull --ff-only` when GitHub publishes a newer AGY-Hud release and the local repo is clean (`display.autoUpdate: true`), daily orphan cache pruning, and `agy-hud clean`.
 - **8 Themes, 4 Separators & 7 Languages**: Built-in `default`, `catppuccin`, `tokyo-night`, `dracula`, `rose-pine`, `nord`, `gruvbox`, and `solarized` themes; `│`, `·`, `╱`, `❯` separators; and native labels in `en` / `zh` / `zh-tw` / `ja` / `ko` / `es` / `ru`.
 - **Interactive TUI Configurator, Diagnostics & Sync**: Run `agy-hud config` for a live-preview terminal menu, `agy-hud doctor` for health & speed benchmarks, and `agy-hud export` / `import` to sync configs across machines.
 - **Optional Multi-Backend Worker Delegation (`agy-worker`, Disabled by Default)**: Opt-in CLI delegation for Devin (free `swe-2-1-high`/`xhigh`/`max`), Codex, or Claude Code. Off by default on fresh installs (`enabled: false`, `autoNudge: false`, `showDevin: false`) so AGY-Hud stays a pure zero-noise HUD; enable anytime per-session (`"开启 worker"` / `agy-worker session set auto`) or globally (`agy-worker config set enabled true` + `agy-hud set display.showDevin true`).
@@ -298,6 +298,7 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
     "showSavings": false,
     "workerScope": "session",
     "checkUpdates": true,
+    "checkAgyUpdates": true,
     "autoUpdate": true,
     "showTasks": true,
     "showTurns": false,

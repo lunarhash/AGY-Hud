@@ -82,6 +82,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "showSavings": False,       # Opt-in: show worker intervention ratio & saved tokens
         "workerScope": "session",   # "session" (current chat only) | "workspace" | "all"
         "checkUpdates": True,       # Daily non-blocking GitHub release check
+        "checkAgyUpdates": True,    # Check official Antigravity CLI manifest every 6h for newer agy versions
         "autoUpdate": True,         # Silently git pull --ff-only in background when clean & newer release exists
         "showTasks": True,
         "showTurns": False,
@@ -156,7 +157,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showDuration": True,
             "showCache": True,
             "showCost": True,
-            "showVersion": False,
+            "showVersion": True,
         },
     },
     "compact": {

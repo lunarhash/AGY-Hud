@@ -4,17 +4,21 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
 import sys
 import time
 import urllib.request
-from typing import Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 GITHUB_RELEASES_API = "https://api.github.com/repos/lunarhash/AGY-Hud/releases/latest"
 GITHUB_TAGS_API = "https://api.github.com/repos/lunarhash/AGY-Hud/tags?per_page=1"
+AGY_MANIFEST_BASE = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests"
+AGY_RELEASES_API = "https://antigravity.google/api/releases.json"
 CHECK_INTERVAL_SECONDS = 86400.0  # Once per 24 hours
+AGY_CHECK_INTERVAL_SECONDS = 21600.0  # Once per 6 hours
 CACHE_FILENAME = "update-check.json"
 
 
@@ -44,6 +48,75 @@ def clear_update_cache(cache_dir: str) -> None:
         pass
 
 
+def _read_cache_dict(cache_dir: str) -> Dict[str, Any]:
+    p = _cache_path(cache_dir)
+    if os.path.isfile(p):
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                d = json.load(fh)
+            if isinstance(d, dict):
+                return d
+        except Exception:
+            pass
+    return {}
+
+
+def _write_cache_dict(cache_dir: str, payload: Dict[str, Any]) -> None:
+    p = _cache_path(cache_dir)
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+        tmp = f"{p}.tmp.{os.getpid()}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh)
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
+def get_agy_manifest_url(sys_platform: str | None = None, machine: str | None = None) -> str:
+    """Return the official Antigravity CLI binary manifest URL for this OS/arch."""
+    plat = (sys_platform or sys.platform or "").lower()
+    if plat.startswith("darwin"):
+        goos = "darwin"
+    elif plat.startswith(("win32", "cygwin", "msys")):
+        goos = "windows"
+    else:
+        goos = "linux"
+
+    arch_raw = (machine or platform.machine() or "").lower()
+    goarch = "arm64" if ("arm64" in arch_raw or "aarch64" in arch_raw) else "amd64"
+    return f"{AGY_MANIFEST_BASE}/{goos}_{goarch}.json"
+
+
+def fetch_latest_agy_version(timeout: float = 3.0) -> str:
+    """Fetch the live latest Antigravity CLI (`agy`) version from the official manifest (with releases.json fallback)."""
+    headers = {"User-Agent": "AGY-Hud-Updater", "Accept": "application/json"}
+    try:
+        req = urllib.request.Request(get_agy_manifest_url(), headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict):
+            ver = str(data.get("version") or "").strip().lstrip("vV")
+            if ver:
+                return ver
+    except Exception:
+        pass
+
+    try:
+        req_r = urllib.request.Request(AGY_RELEASES_API, headers=headers)
+        with urllib.request.urlopen(req_r, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+        if isinstance(data, dict):
+            cli_info = (data.get("latest") or {}).get("cli")
+            if isinstance(cli_info, dict):
+                ver = str(cli_info.get("version") or "").strip().lstrip("vV")
+                if ver:
+                    return ver
+    except Exception:
+        pass
+    return ""
+
+
 def try_auto_update_repo(repo_root: str, timeout: float = 12.0) -> bool:
     """Silently fast-forward a clean git checkout of AGY-Hud. Never touches dirty working trees."""
     if not repo_root or not os.path.isdir(os.path.join(repo_root, ".git")):
@@ -71,10 +144,10 @@ def try_auto_update_repo(repo_root: str, timeout: float = 12.0) -> bool:
 
 
 def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
-    """Fetch latest release tag from GitHub, optionally auto-update clean repo, and persist cache."""
+    """Fetch latest AGY-Hud & agy CLI versions, optionally auto-update clean repo, and persist cache."""
     os.makedirs(cache_dir, exist_ok=True)
-    p = _cache_path(cache_dir)
     now = time.time()
+    prev = _read_cache_dict(cache_dir)
     latest = ""
     headers = {"User-Agent": "AGY-Hud-Updater", "Accept": "application/vnd.github+json"}
     try:
@@ -98,14 +171,9 @@ def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
             pass
 
     if not latest:
-        # Preserve previous latest version on transient network error so we don't spam retries
-        try:
-            if os.path.isfile(p):
-                with open(p, "r", encoding="utf-8") as fh:
-                    prev = json.load(fh)
-                latest = str(prev.get("latest") or "")
-        except Exception:
-            pass
+        latest = str(prev.get("latest") or "")
+
+    agy_latest = fetch_latest_agy_version(timeout=timeout) or str(prev.get("agy_latest") or "")
 
     auto_updated_to = ""
     try:
@@ -121,16 +189,15 @@ def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
     except Exception:
         pass
 
-    payload = {"checked_at": now, "latest": latest}
+    payload: Dict[str, Any] = {
+        "checked_at": now,
+        "latest": latest,
+        "agy_checked_at": now,
+        "agy_latest": agy_latest,
+    }
     if auto_updated_to:
         payload["auto_updated_to"] = auto_updated_to
-    tmp = f"{p}.tmp.{os.getpid()}"
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(payload, fh)
-        os.replace(tmp, p)
-    except OSError:
-        pass
+    _write_cache_dict(cache_dir, payload)
 
     # Piggyback daily orphan cache GC in this detached background subprocess (0ms on render path)
     try:
@@ -166,38 +233,49 @@ def check_for_update_cached(
     enabled: bool = True,
     allow_spawn: bool = True,
 ) -> Optional[str]:
-    """Return latest version string if newer than current_version. Never blocks on network."""
+    """Return latest AGY-Hud version string if newer than current_version. Never blocks on network."""
     if not enabled:
         return None
-    p = _cache_path(cache_dir)
     now = time.time()
-    checked_at = 0.0
-    latest = ""
-
-    if os.path.isfile(p):
-        try:
-            with open(p, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-            if isinstance(data, dict):
-                checked_at = float(data.get("checked_at") or 0.0)
-                latest = str(data.get("latest") or "").strip().lstrip("vV")
-        except Exception:
-            pass
+    data = _read_cache_dict(cache_dir)
+    checked_at = float(data.get("checked_at") or 0.0)
+    latest = str(data.get("latest") or "").strip().lstrip("vV")
 
     if allow_spawn and (now - checked_at) >= CHECK_INTERVAL_SECONDS:
         # Stamp checked_at immediately to prevent concurrent 300ms ticks from spawning duplicates
-        try:
-            os.makedirs(cache_dir, exist_ok=True)
-            tmp = f"{p}.tmp.{os.getpid()}"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"checked_at": now, "latest": latest}, fh)
-            os.replace(tmp, p)
-        except OSError:
-            pass
+        data["checked_at"] = now
+        data["latest"] = latest
+        _write_cache_dict(cache_dir, data)
         _spawn_background_refresh(cache_dir)
 
     if latest and is_newer_version(latest, current_version):
         return latest
+    return None
+
+
+def check_for_agy_update_cached(
+    cache_dir: str,
+    current_agy_version: str,
+    enabled: bool = True,
+    allow_spawn: bool = True,
+) -> Optional[str]:
+    """Return latest Antigravity CLI (`agy`) version if newer than current_agy_version. Never blocks."""
+    cur_ver = (current_agy_version or "").strip().lstrip("vV")
+    if not enabled or not cur_ver:
+        return None
+    now = time.time()
+    data = _read_cache_dict(cache_dir)
+    agy_checked_at = float(data.get("agy_checked_at") or 0.0)
+    agy_latest = str(data.get("agy_latest") or "").strip().lstrip("vV")
+
+    if allow_spawn and (now - agy_checked_at) >= AGY_CHECK_INTERVAL_SECONDS:
+        data["agy_checked_at"] = now
+        data["agy_latest"] = agy_latest
+        _write_cache_dict(cache_dir, data)
+        _spawn_background_refresh(cache_dir)
+
+    if agy_latest and is_newer_version(agy_latest, cur_ver):
+        return agy_latest
     return None
 
 
