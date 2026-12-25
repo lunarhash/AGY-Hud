@@ -102,9 +102,9 @@ def _same_or_child_dir(worker_cwd: str, hud_cwd: str) -> bool:
         return worker_cwd == hud_cwd
 
 
-def get_session_worker_mode(cache_dir: str, conversation_id: str = "") -> Dict[str, str]:
+def get_session_worker_mode(cache_dir: str, conversation_id: str = "") -> Dict[str, Any]:
     """Read per-session worker mode (`auto` | `solo` | `heavy`, optional backend/model pin)."""
-    default = {"mode": "auto", "backend": "", "model": ""}
+    default: Dict[str, Any] = {"mode": "auto", "backend": "", "model": "", "explicit_on": False}
     if not conversation_id:
         return default
     p = os.path.join(cache_dir, "agy-session-modes", f"{conversation_id}.json")
@@ -118,6 +118,7 @@ def get_session_worker_mode(cache_dir: str, conversation_id: str = "") -> Dict[s
                 "mode": str(d.get("mode") or "auto").strip().lower(),
                 "backend": str(d.get("backend") or "").strip().lower(),
                 "model": str(d.get("model") or "").strip(),
+                "explicit_on": bool(d.get("explicit_on")),
             }
     except Exception:
         pass

@@ -252,9 +252,19 @@ def cmd_clean(raw_args: List[str], cfg: Dict[str, Any]) -> int:
         for k in pruned:
             pruned[k] += extra[k]
 
+    hud_pruned = 0
+    try:
+        from agy_hud.config import prune_hud_cache
+
+        hres = prune_hud_cache(retention_days=(1 if "--all" in raw_args else int(cfg.get("retentionDays", 14) or 14)))
+        hud_pruned = sum(hres.values())
+    except Exception:
+        pass
+
     print(
         f"Cleaned {removed_states} stale worker state file(s); "
-        f"pruned {pruned['replays']} replay(s), {pruned['snapshots']} snapshot(s), {pruned['logs']} log(s)."
+        f"pruned {pruned['replays']} replay(s), {pruned['snapshots']} snapshot(s), "
+        f"{pruned['logs']} log(s), {hud_pruned} HUD cache(s)."
     )
     return 0
 

@@ -21,7 +21,9 @@ from .config import (
     SEPARATORS,
     THEMES,
     apply_preset,
+    load_agy_settings,
     load_config,
+    prune_hud_cache,
     save_config,
     set_by_dotted_key,
 )
@@ -96,11 +98,22 @@ def cmd_render() -> int:
     return 0
 
 
-def cmd_preview(show_all: bool = False) -> int:
-    cols = shutil.get_terminal_size((100, 24)).columns
+def build_preview_state(cols: int) -> Dict[str, Any]:
     sample = copy.deepcopy(SAMPLE_STATE)
     sample["terminal_width"] = cols
     sample["cwd"] = os.getcwd()
+    sdata = load_agy_settings()
+    if isinstance(sdata.get("model"), str) and sdata["model"].strip():
+        m_val = sdata["model"].strip()
+        sample["model"] = {"id": m_val, "display_name": m_val}
+    if isinstance(sdata.get("orchestrator"), dict):
+        sample["orchestrator"] = copy.deepcopy(sdata["orchestrator"])
+    return sample
+
+
+def cmd_preview(show_all: bool = False) -> int:
+    cols = shutil.get_terminal_size((100, 24)).columns
+    sample = build_preview_state(cols)
 
     cfg = load_config()
     if not show_all:
@@ -122,9 +135,7 @@ def cmd_preview(show_all: bool = False) -> int:
 
 def cmd_themes() -> int:
     cols = shutil.get_terminal_size((100, 24)).columns
-    sample = copy.deepcopy(SAMPLE_STATE)
-    sample["terminal_width"] = cols
-    sample["cwd"] = os.getcwd()
+    sample = build_preview_state(cols)
     base_cfg = load_config()
     for tname in THEMES:
         tcfg = copy.deepcopy(base_cfg)
@@ -137,9 +148,7 @@ def cmd_themes() -> int:
 
 def cmd_bars() -> int:
     cols = shutil.get_terminal_size((100, 24)).columns
-    sample = copy.deepcopy(SAMPLE_STATE)
-    sample["terminal_width"] = cols
-    sample["cwd"] = os.getcwd()
+    sample = build_preview_state(cols)
     base_cfg = load_config()
     for bname in BAR_STYLES:
         bcfg = copy.deepcopy(base_cfg)
@@ -178,6 +187,16 @@ def cmd_doctor() -> int:
                 print(f"  {ok_mark} settings.json statusLine active: {sl.get('command')}")
             else:
                 print(f"  {warn_mark} settings.json has no active statusLine (run 'agy-hud install')")
+            if isinstance(sdata, dict) and sdata.get("model"):
+                active_m = str(sdata.get("model") or "").strip()
+                if "orchestrator" in active_m.lower():
+                    orch = sdata.get("orchestrator") if isinstance(sdata.get("orchestrator"), dict) else {}
+                    print(
+                        f"  {ok_mark} Active AGY model: {active_m} "
+                        f"(Planner: {orch.get('planner', 'default')} → Executor: {orch.get('executor', 'Gemini Helium')})"
+                    )
+                else:
+                    print(f"  {ok_mark} Active AGY model: {active_m}")
         except Exception as exc:
             print(f"  {err_mark} settings.json parse error: {exc}")
     else:
@@ -224,12 +243,33 @@ def cmd_doctor() -> int:
     _ = render_hud(SAMPLE_STATE, cfg)
     warm_ms = (time.perf_counter() - t1) * 1000.0
     print(f"  {ok_mark} Render latency: {cold_ms:.2f}ms (first) / {warm_ms:.2f}ms (cached) [budget: <300ms]")
-    print(f"  {ok_mark} Cache directory: {CACHE_DIR}")
+    cache_entries = 0
+    if os.path.isdir(CACHE_DIR):
+        try:
+            cache_entries = sum(1 for _ in os.scandir(CACHE_DIR))
+            for sub in ("agy-session-modes", "agy-workers-stats"):
+                sd = os.path.join(CACHE_DIR, sub)
+                if os.path.isdir(sd):
+                    cache_entries += sum(1 for _ in os.scandir(sd))
+        except OSError:
+            pass
+    print(f"  {ok_mark} Cache directory: {CACHE_DIR} ({cache_entries} entries)")
     newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True, allow_spawn=False)
     if newer:
         print(f"  {warn_mark} Update available: v{__version__} → v{newer} (run 'agy-hud update')")
     else:
         print(f"  {ok_mark} Version: v{__version__} (up to date)")
+    return 0
+
+
+def cmd_clean(days: int = 14) -> int:
+    res = prune_hud_cache(CACHE_DIR, retention_days=days)
+    total = res["hud_caches"] + res["session_modes"] + res["worker_stats"]
+    scope = "all cached entries" if days <= 0 else f"entries older than {days}d"
+    print(
+        f"\033[32m✓ Cleaned {total} stale cache file(s) ({scope}): "
+        f"{res['hud_caches']} tx/git, {res['session_modes']} session-modes, {res['worker_stats']} worker-stats.\033[0m"
+    )
     return 0
 
 
@@ -266,6 +306,19 @@ def cmd_install() -> int:
 
     if not os.path.isfile(CONFIG_PATH):
         save_config(copy.deepcopy(DEFAULT_CONFIG))
+
+    # On fresh install, seed ~/.gemini/config/agy-worker.json with opt-in disabled defaults
+    worker_cfg_path = os.path.expanduser("~/.gemini/config/agy-worker.json")
+    if not os.path.isfile(worker_cfg_path):
+        try:
+            from agy_worker.config import DEFAULT_USER_CONFIG
+
+            os.makedirs(os.path.dirname(worker_cfg_path), exist_ok=True)
+            with open(worker_cfg_path, "w", encoding="utf-8") as wf:
+                json.dump(DEFAULT_USER_CONFIG, wf, indent=2, ensure_ascii=False)
+                wf.write("\n")
+        except Exception:
+            pass
 
     settings: Dict[str, Any] = {}
     if os.path.isfile(AGY_SETTINGS_PATH):
@@ -448,6 +501,7 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Bar Style 进度条样式", "barStyle", BAR_STYLES),
     ("Separator 分隔符样式", "separatorStyle", list(SEPARATORS.keys())),
     ("Layout 布局模式", "lineLayout", ["auto", "expanded", "compact"]),
+    ("Orchestrator Style 双模型样式", "display.orchestratorStyle", ["both", "active", "mini"]),
     ("Quota Mode 额度显示方式", "quota.mode", ["remaining", "used"]),
     ("Quota Windows 额度周期", "quota.windows", ["both", "5h", "7d", "all"]),
     ("Quota Reset Timer 刷新倒计时", "quota.showReset", [True, False]),
@@ -459,6 +513,7 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Show Worker Savings 显示介入比例与省Token", "display.showSavings", [True, False]),
     ("Worker Scope 会话隔离范围", "display.workerScope", ["session", "workspace", "all"]),
     ("Check Updates GitHub新版提醒", "display.checkUpdates", [True, False]),
+    ("Auto Update 自动静默更新", "display.autoUpdate", [True, False]),
     ("Show Tools 工具调用统计", "display.showTools", ["working", True, False]),
     ("Show Tool Targets 显示操作目标文件", "display.showToolTargets", [True, False]),
     ("Show Subagents 子智能体状态", "display.showAgents", [True, False]),
@@ -542,9 +597,7 @@ def cmd_interactive_config() -> int:
     try:
         while True:
             cols, rows = shutil.get_terminal_size((100, 30))
-            sample = copy.deepcopy(SAMPLE_STATE)
-            sample["terminal_width"] = cols
-            sample["cwd"] = os.getcwd()
+            sample = build_preview_state(cols)
 
             sys.stdout.write("\033[2J\033[H")
             sys.stdout.write(
@@ -617,6 +670,7 @@ HELP_TEXT = f"""\033[1;36mAGY-Hud v{__version__}\033[0m — claude-hud style sta
   agy-hud import <file|json>     Import a saved config file or JSON string
   agy-hud preview [--all]        Preview HUD in terminal (--all previews every preset)
   agy-hud doctor                 Run environment diagnostics & render speed benchmark
+  agy-hud clean [--days N|--all] Prune expired transcript/git/session cache files
   agy-hud reset                  Reset configuration to defaults
   agy-hud install                Wire AGY-Hud into ~/.gemini/antigravity-cli/settings.json
   agy-hud update                 Git pull latest AGY-Hud and re-verify installation
@@ -654,6 +708,17 @@ def main(argv: List[str] | None = None) -> int:
         return cmd_bars()
     if sub == "doctor":
         return cmd_doctor()
+    if sub == "clean":
+        days = 14
+        if "--all" in rest:
+            days = 0
+        else:
+            for idx, tok in enumerate(rest):
+                if tok == "--days" and idx + 1 < len(rest) and rest[idx + 1].isdigit():
+                    days = int(rest[idx + 1])
+                elif tok.startswith("--days=") and tok.split("=", 1)[1].isdigit():
+                    days = int(tok.split("=", 1)[1])
+        return cmd_clean(days=days)
     if sub == "export":
         return cmd_export(rest[0] if rest else None)
     if sub == "import":

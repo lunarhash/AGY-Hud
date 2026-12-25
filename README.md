@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.7.0-38bdf8?style=flat-square" alt="Version v1.7.0" />
+  <img src="https://img.shields.io/badge/version-v1.9.0-38bdf8?style=flat-square" alt="Version v1.9.0" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -35,11 +35,12 @@
 Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full` (Full telemetry: token breakdown, turns, duration, cache hit%, live tool targets & subagents)
+### `full` (Full telemetry: Orchestrator dual-model split, token breakdown, turns, duration, cache hit%, live tool targets, `/swarm` & subagents)
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
-Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
-▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
+[Orch · Carbon·high → ▸Neon·high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74%) │ ⏱ 18m │ cache 86%
+5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ FastEdit renderer.py +1 │ ✓ Read ×14 · ✓ FastSearch ×8 │ 🐝 Swarm ▸ 2 (api, ui) · 1 idle
 ```
 
 ### `compact` (Single-line powerline style)
@@ -51,14 +52,14 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h ██████
 
 ## Features
 
+- **Orchestrator Dual-Model Tracking & Split Telemetry**: Reads your configured Planner + Executor + Effort levels directly from `settings.json`, live-highlights which leg is active (`[Orch · Carbon·high → ▸Neon·high]`, configurable via `display.orchestratorStyle`), routes quota buckets accurately, and reports Planner vs Executor step & token offload ratios (`💬 8 (P:3·E:7 E:74%)`).
 - **High-Precision Sub-Pixel Gauges (`smooth` & `braille`)**: 80-step Unicode eighth-block (`█▉▊▋▌▍▎▏`) and Braille (`⣿⣷⣧⣇⡇⡆⡄⡀⣀`) progress bars alongside `block`, `dot`, `line`, and `shaded` styles.
-- **Dual Quota Gauges (`5h` + `7d` Weekly) & Pace Target Ticks**: Displays short-term 5-hour rolling limits and 7-day weekly ceilings side by side with live reset countdowns (`↻`), burn-rate warnings (`⚡`), and visual in-bar pace target markers (`│`).
-- **Model-Aware Quota Pools**: Automatically tracks `gemini-5h` / `gemini-weekly` on Gemini models and switches to `3p 5h` / `3p 7d` when using Claude or GPT third-party models (or `quota.windows = all` for everything).
-- **Rich Live Tool Targets & Transcript Telemetry**: Incremental `(size, mtime_ns)` cached parsing of `transcript.jsonl` (`~0.10ms` warm render!) showing active tool filenames/commands (`▸ Edit renderer.py`), frequency-sorted tool counts (`✓ Write ×20`), subagents (`🤖 Image Generator`), turn count (`💬 8`), duration, and cache hit%.
-- **Smart Context Compaction Hint (`/compact`)**: Automatically highlights `(/compact)` next to the context gauge when context usage reaches `≥85%`.
-- **8 Themes, 4 Separators & 7 Languages**: Built-in `default`, `catppuccin`, `tokyo-night`, `dracula`, `rose-pine`, `nord`, `gruvbox`, and `solarized` themes; `│`, `·`, `╱`, `❯` separators; and native labels in `en`, `zh`, `zh-tw`, `ja`, `ko`, `es`, and `ru`.
+- **Dual Quota Gauges (`5h` + `7d` Weekly), Pace Ticks & Burn-Out ETA**: Displays short-term 5-hour rolling limits and 7-day weekly ceilings side by side with live reset countdowns (`↻`), burn-rate warnings (`⚡`), projected exhaustion ETA (`⚡~1h15m→0%` when burning faster than reset), and in-bar pace target markers (`│`).
+- **Native `agy v1.6+` Telemetry, `/swarm` & MCP Tool Beautification**: Zero-I/O `current_usage` cache%, native running vs completed `subagents`, native `/swarm` roster badge (`🐝 Swarm`), actionable `⚠ Approve` / `📥 +N` / `vim.mode` indicators, clean `agy-fast` & MCP tool names (`FastSearch`, `FastEdit`, `srv:tool`), and resilient Git worktree (`⎇`) / `REBASE` / monorepo timeout fallback.
+- **Two-Stage Context Alerts, Silent Auto-Update & Cache GC**: Amber TTFT warning at `≥200k` (`exceeds_200k_tokens`), high-water `(/compact)` hint, automatic daily background `git pull --ff-only` when GitHub publishes a newer release and the local repo is clean (`display.autoUpdate: true`), daily orphan cache pruning, and `agy-hud clean`.
+- **8 Themes, 4 Separators & 7 Languages**: Built-in `default`, `catppuccin`, `tokyo-night`, `dracula`, `rose-pine`, `nord`, `gruvbox`, and `solarized` themes; `│`, `·`, `╱`, `❯` separators; and native labels in `en` / `zh` / `zh-tw` / `ja` / `ko` / `es` / `ru`.
 - **Interactive TUI Configurator, Diagnostics & Sync**: Run `agy-hud config` for a live-preview terminal menu, `agy-hud doctor` for health & speed benchmarks, and `agy-hud export` / `import` to sync configs across machines.
-- **Built-in Multi-Backend Worker Delegation (`agy-worker` + Live `[围观]` Watch)**: Offload mechanical tasks to local Devin (free `swe-2-1-high`/`xhigh`/`max`), Codex, or Claude Code CLIs in bypass mode, watch live progress directly inside AGY-Hud with Cmd+Click `[围观]` terminal pop-out (or `agy-worker watch`), and toggle full-ownership per session anytime (`这个会话你全权做` / `/agy-worker off`).
+- **Optional Multi-Backend Worker Delegation (`agy-worker`, Disabled by Default)**: Opt-in CLI delegation for Devin (free `swe-2-1-high`/`xhigh`/`max`), Codex, or Claude Code. Off by default on fresh installs (`enabled: false`, `autoNudge: false`, `showDevin: false`) so AGY-Hud stays a pure zero-noise HUD; enable anytime per-session (`"开启 worker"` / `agy-worker session set auto`) or globally (`agy-worker config set enabled true` + `agy-hud set display.showDevin true`).
 
 ```text
 [Gemini 4 Carbon · high] Ultra │ auto │ ~/project │ ⚡ W:46% (-82k)
@@ -281,6 +282,7 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
   "display": {
     "showModel": true,
     "showEffort": true,
+    "orchestratorStyle": "both",
     "showTier": true,
     "showMode": true,
     "showPath": true,
@@ -292,10 +294,11 @@ Stored at `~/.gemini/antigravity-cli/agy-hud/config.json`:
     "showTools": "working",
     "showToolTargets": true,
     "showAgents": true,
-    "showDevin": true,
-    "showSavings": true,
+    "showDevin": false,
+    "showSavings": false,
     "workerScope": "session",
     "checkUpdates": true,
+    "autoUpdate": true,
     "showTasks": true,
     "showTurns": false,
     "showDuration": false,

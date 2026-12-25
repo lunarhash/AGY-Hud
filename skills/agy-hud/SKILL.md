@@ -7,12 +7,14 @@ description: >-
   themes, presets, progress bar styles, quota display modes, or status bar customization.
 ---
 
-# AGY-Hud Skill (v1.1)
+# AGY-Hud Skill (v1.9)
 
 AGY-Hud renders a real-time multi-line (or compact single-line) heads-up display
-beneath the `agy` CLI prompt, showing model & effort, plan tier, mode, workspace
-path & Git status, context window meter (with `/compact` alerts), `5h` + `7d`
-(weekly) quota meters with pace ticks & reset timers, and live tool/subagent activity.
+beneath the `agy` CLI prompt, showing Orchestrator dual-model topology & live
+active phase (`[Orch · Carbon·high → ▸Neon·high]`), plan tier, mode, workspace
+path & Git status (worktree/rebase-aware), two-stage context meter (200k amber
++ `/compact` alerts), `5h` + `7d` quota meters with burn-out ETA & pace ticks,
+and live MCP tool, `/swarm`, and subagent activity.
 
 ## CLI Commands
 
@@ -20,11 +22,15 @@ Use `~/.local/bin/agy-hud` (or `agy-hud` if on `PATH`):
 
 - **Run diagnostics & render latency benchmark**:
   `~/.local/bin/agy-hud doctor`
+- **Clean expired transcript/git/session-mode cache files**:
+  `~/.local/bin/agy-hud clean --days 14` (or `--all`)
 - **Preview current config, all presets, themes, or bar styles**:
   `~/.local/bin/agy-hud preview` / `--all` / `themes` / `bars`
 - **Switch preset** (`essential` | `full` | `compact` | `minimal`):
   `~/.local/bin/agy-hud preset full`
 - **Update individual settings**:
+  - Orchestrator display style (`both` | `active` | `mini`):
+    `~/.local/bin/agy-hud set display.orchestratorStyle both`
   - Theme (`default` | `catppuccin` | `tokyo-night` | `dracula` | `rose-pine` | `nord` | `gruvbox` | `solarized`):
     `~/.local/bin/agy-hud set theme dracula`
   - Bar style (`smooth` | `block` | `dot` | `line` | `shaded` | `braille`):

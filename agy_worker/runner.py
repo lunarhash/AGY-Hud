@@ -95,6 +95,16 @@ def _build_verify_fix_prompt(task_label: str, verify_cmd: str, exit_code: int, o
 def dispatch_worker(args: argparse.Namespace, cfg: Dict[str, Any]) -> int:
     conv_id = os.environ.get("ANTIGRAVITY_CONVERSATION_ID", "").strip()
     session_mode = load_session_mode(conv_id)
+    session_opt_in = bool(session_mode.get("updated_at")) and session_mode.get("mode") in ("auto", "heavy")
+    if not bool(cfg.get("enabled", False)) and not session_opt_in and not args.force:
+        print(
+            "Error: agy-worker is disabled by default (opt-in).\n"
+            "Enable for this session with 'agy-worker session set auto' (or globally with "
+            "'agy-worker config set enabled true'), or pass --force.",
+            file=sys.stderr,
+        )
+        return 3
+
     if session_mode.get("mode") == "solo" and not args.force:
         print(
             "Error: current session is in SOLO mode (main agent full ownership).\n"

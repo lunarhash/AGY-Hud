@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Tuple
 from .config import CACHE_DIR
 
 MAX_TAIL_BYTES = 1_500_000  # Cap scan at 1.5MB so cold parse always finishes in <4ms
+TRANSCRIPT_CACHE_VERSION = 3
+_SWARM_MEM_CACHE: Dict[str, Tuple[int, int, Any]] = {}
 
 
 def _clean_arg_str(val: Any) -> str:
@@ -39,6 +41,49 @@ def _extract_tool_target(tname: str, args: Dict[str, Any]) -> str:
         return (q[:18] + "…") if len(q) > 18 else q
     if tname == "invoke_subagent":
         return _clean_arg_str(args.get("Role")) or _clean_arg_str(args.get("TypeName"))
+    if tname == "exit_plan_mode":
+        return "→ Executor"
+    if tname == "swarm":
+        act = _clean_arg_str(args.get("action"))
+        nm = _clean_arg_str(args.get("name"))
+        if act and nm:
+            return f"{act} {nm}"[:22]
+        return act[:22]
+    if tname == "call_mcp_tool":
+        srv = _clean_arg_str(args.get("ServerName"))
+        tool = _clean_arg_str(args.get("ToolName"))
+        if srv == "agy-fast_fast":
+            srv = "fast"
+        if srv and tool.startswith(f"{srv}_"):
+            tool = tool[len(srv) + 1 :]
+        if srv and tool:
+            return f"{srv}:{tool}"[:22]
+        return (tool or srv)[:22]
+    if tname == "mcp_agy-fast_fast_apply_edits":
+        edits = args.get("edits")
+        if isinstance(edits, list) and edits and isinstance(edits[0], dict):
+            b = os.path.basename(_clean_arg_str(edits[0].get("path")))
+            if b:
+                return f"{b} +{len(edits) - 1}" if len(edits) > 1 else b
+        summary = _clean_arg_str(args.get("toolSummary"))
+        return summary[:22] if summary else ""
+    if tname in ("mcp_agy-fast_fast_quick_outline", "mcp_agy-fast_fast_read_slices"):
+        items = args.get("paths") or args.get("outlines") or args.get("lineRanges") or args.get("slices")
+        if isinstance(items, list) and items:
+            first = items[0]
+            raw_p = first.get("path") if isinstance(first, dict) else first
+            clean_p = _clean_arg_str(raw_p).split(":", 1)[0]
+            b = os.path.basename(clean_p)
+            if b:
+                return f"{b} +{len(items) - 1}" if len(items) > 1 else b
+        summary = _clean_arg_str(args.get("toolSummary"))
+        return summary[:22] if summary else ""
+    summary = _clean_arg_str(args.get("toolSummary"))
+    if summary:
+        return summary[:22]
+    raw_p = _clean_arg_str(args.get("path") or args.get("Path"))
+    if raw_p:
+        return os.path.basename(raw_p)[:22]
     return ""
 
 
@@ -99,6 +144,11 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
         "subagents": [],         # List[Dict[str, str]]
         "cache_hit_pct": None,   # float | None
         "total_tokens": 0,       # Cumulative main-model input + cache_read + output tokens
+        "latest_model": "",      # Latest PLANNER_RESPONSE model slug
+        "orch_phase": "planner", # "planner" | "executor"
+        "exited_plan_mode": False,
+        "model_stats": {},       # Dict[slug, {"steps": int, "tokens": int}]
+        "phase_stats": {"planner": {"steps": 0, "tokens": 0}, "executor": {"steps": 0, "tokens": 0}},
     }
     if not transcript_path or not os.path.isfile(transcript_path):
         return empty
@@ -120,6 +170,7 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
                     cached = json.load(cf)
                 if (
                     isinstance(cached, dict)
+                    and cached.get("v") == TRANSCRIPT_CACHE_VERSION
                     and cached.get("size") == size
                     and cached.get("mtime_ns") == mtime_ns
                 ):
@@ -158,10 +209,27 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
         generic_after_last_planner = 0
         latest_cache_pct = None
         total_tokens = 0
+        latest_model = ""
+        orch_phase = "planner"
+        exited_plan_mode = False
+        model_stats: Dict[str, Dict[str, int]] = {}
+        phase_stats: Dict[str, Dict[str, int]] = {
+            "planner": {"steps": 0, "tokens": 0},
+            "executor": {"steps": 0, "tokens": 0},
+        }
 
         for idx, line in enumerate(lines):
             if '"USER_INPUT"' in line:
                 turn_count += 1
+                orch_phase = "planner"
+                exited_plan_mode = False
+                latest_model = ""
+                last_planner_idx = -1
+                last_planner_tools = []
+            elif '"SYSTEM_MESSAGE"' in line and "[plan review]" in line:
+                orch_phase = "planner"
+                exited_plan_mode = False
+                latest_model = ""
 
             has_tools = '"tool_calls"' in line
             is_planner = '"PLANNER_RESPONSE"' in line
@@ -176,10 +244,22 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
 
             step_type = obj.get("type")
             if step_type == "PLANNER_RESPONSE":
+                step_phase = orch_phase
+                m_slug = str(obj.get("model") or "").strip()
+                if m_slug:
+                    latest_model = m_slug
+                exited_plan_mode = False
                 in_tok = float(obj.get("input_tokens") or 0)
                 cache_tok = float(obj.get("cache_read_tokens") or 0)
                 out_tok = float(obj.get("output_tokens") or 0)
-                total_tokens += int(in_tok + cache_tok + out_tok)
+                step_tok = int(in_tok + cache_tok + out_tok)
+                total_tokens += step_tok
+                phase_stats[step_phase]["steps"] += 1
+                phase_stats[step_phase]["tokens"] += step_tok
+                if m_slug:
+                    ms = model_stats.setdefault(m_slug, {"steps": 0, "tokens": 0})
+                    ms["steps"] += 1
+                    ms["tokens"] += step_tok
                 if (in_tok + cache_tok) > 0:
                     latest_cache_pct = (cache_tok / (in_tok + cache_tok)) * 100.0
 
@@ -194,6 +274,9 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
                         tname = str(tc.get("name") or "").strip()
                         if not tname:
                             continue
+                        if tname == "exit_plan_mode":
+                            orch_phase = "executor"
+                            exited_plan_mode = True
                         args = tc.get("args") if isinstance(tc.get("args"), dict) else {}
                         target = _extract_tool_target(tname, args)
                         counts[tname] = counts.get(tname, 0) + 1
@@ -232,15 +315,144 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
             "subagents": subagents[-3:],
             "cache_hit_pct": latest_cache_pct,
             "total_tokens": total_tokens,
+            "latest_model": latest_model,
+            "orch_phase": orch_phase,
+            "exited_plan_mode": exited_plan_mode,
+            "model_stats": model_stats,
+            "phase_stats": phase_stats,
         }
 
         try:
             os.makedirs(CACHE_DIR, mode=0o700, exist_ok=True)
             with open(cfile, "w", encoding="utf-8") as cf:
-                json.dump({"size": size, "mtime_ns": mtime_ns, "payload": payload}, cf)
+                json.dump({"v": TRANSCRIPT_CACHE_VERSION, "size": size, "mtime_ns": mtime_ns, "payload": payload}, cf)
         except Exception:
             pass
 
         return payload
     except Exception:
         return empty
+
+
+def _member_transcript_is_waiting(tx_file: str) -> bool:
+    """Fast tail check (<0.1ms) to infer whether a swarm worker turn has ended or parked in swarm_wait."""
+    if not tx_file or not os.path.isfile(tx_file):
+        return True
+    try:
+        sz = os.path.getsize(tx_file)
+        if sz == 0:
+            return True
+        with open(tx_file, "rb") as fh:
+            fh.seek(max(0, sz - 4096))
+            chunk = fh.read().decode("utf-8", errors="ignore")
+        lines = [ln for ln in chunk.splitlines() if ln.strip()]
+        results = 0
+        for raw in reversed(lines):
+            try:
+                step = json.loads(raw)
+            except Exception:
+                return False
+            if not isinstance(step, dict):
+                return False
+            st = step.get("type")
+            if st == "SYSTEM_MESSAGE" and not step.get("content"):
+                continue
+            if st == "GENERIC":
+                results += 1
+                continue
+            if st != "PLANNER_RESPONSE":
+                return False
+            calls = step.get("tool_calls")
+            if not isinstance(calls, list) or not calls:
+                return results == 0
+            has_wait = any(isinstance(c, dict) and c.get("name") == "swarm_wait" for c in calls)
+            return has_wait and results >= len(calls)
+    except Exception:
+        return True
+    return False
+
+
+def get_swarm_status(
+    data: Dict[str, Any],
+    tx_path: str | None = None,
+    conversation_id: str = "",
+) -> Dict[str, Any] | None:
+    """Read native Antigravity `/swarm` roster (`members.json`) for the active conversation."""
+    swarm_dir = ""
+    raw_dir = data.get("swarm_dir")
+    if isinstance(raw_dir, str) and raw_dir.strip():
+        swarm_dir = os.path.expanduser(raw_dir.strip())
+    elif tx_path:
+        swarm_dir = os.path.join(os.path.dirname(os.path.dirname(tx_path)), "swarm")
+    elif conversation_id:
+        cid = conversation_id.strip()
+        for base in (
+            os.path.expanduser("~/.gemini/antigravity-cli/brain"),
+            os.path.expanduser("~/.gemini/antigravity/brain"),
+            os.path.expanduser("~/.gemini/antigravity-ide/brain"),
+        ):
+            cand = os.path.join(base, cid, ".system_generated", "swarm")
+            if os.path.isfile(os.path.join(cand, "members.json")):
+                swarm_dir = cand
+                break
+
+    if not swarm_dir:
+        return None
+    members_file = os.path.join(swarm_dir, "members.json")
+    if not os.path.isfile(members_file):
+        return None
+
+    try:
+        st = os.stat(members_file)
+        cached = _SWARM_MEM_CACHE.get(members_file)
+        if cached and cached[0] == st.st_size and cached[1] == st.st_mtime_ns:
+            roster = cached[2]
+        else:
+            with open(members_file, "r", encoding="utf-8") as fh:
+                roster = json.load(fh)
+            if not isinstance(roster, dict):
+                return None
+            _SWARM_MEM_CACHE[members_file] = (st.st_size, st.st_mtime_ns, roster)
+
+        members = roster.get("members")
+        if not isinstance(members, dict) or not members:
+            return None
+
+        brain_root = os.path.dirname(os.path.dirname(os.path.dirname(swarm_dir)))
+        working_names: List[str] = []
+        waiting_count = 0
+
+        for name, info in members.items():
+            if not isinstance(info, dict):
+                continue
+            role = str(info.get("role") or "").strip().lower()
+            if name == "coordinator" or role == "coordinator" or bool(info.get("killed")):
+                continue
+            raw_st = str(info.get("state") or info.get("status") or "").strip().lower()
+            if raw_st in ("working", "running", "active"):
+                is_wait = False
+            elif raw_st in ("waiting", "idle", "stopped", "paused"):
+                is_wait = True
+            else:
+                m_conv = str(info.get("conversation_id") or "").strip()
+                m_tx = (
+                    os.path.join(brain_root, m_conv, ".system_generated", "logs", "transcript.jsonl")
+                    if m_conv
+                    else ""
+                )
+                is_wait = _member_transcript_is_waiting(m_tx)
+
+            if is_wait:
+                waiting_count += 1
+            else:
+                working_names.append(str(name))
+
+        if not working_names and waiting_count == 0:
+            return None
+        return {
+            "title": str(roster.get("title") or "").strip(),
+            "working": working_names,
+            "waiting": waiting_count,
+        }
+    except Exception:
+        return None

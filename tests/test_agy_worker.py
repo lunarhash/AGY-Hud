@@ -417,6 +417,82 @@ class TestAutoRouterHook(unittest.TestCase):
             {},
         )
 
+        # 9. Zero-tool instant solo/heavy/auto persistence + Orchestrator Plan-Mode awareness
+        with open(cfg_path, "w", encoding="utf-8") as fh:
+            json.dump({"enabled": True, "autoNudge": True}, fh)
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-live", "invocationNum": 0, "lastUserInput": "这个会话你全权做"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+        with open(os.path.join(sm_dir, "conv-live.json"), "r", encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["mode"], "solo")
+        # Subsequent backend turn in conv-live stays silent automatically
+        self.assertEqual(
+            evaluate_hook(
+                {"conversationId": "conv-live", "invocationNum": 0, "lastUserInput": "批量补全后端 CRUD 接口与单元测试"},
+                worker_cfg_path=cfg_path,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+        # Re-enable via natural language and verify Orchestrator Plan-Mode wording
+        evaluate_hook(
+            {"conversationId": "conv-live", "invocationNum": 0, "lastUserInput": "开启 worker"},
+            worker_cfg_path=cfg_path,
+            session_modes_dir=sm_dir,
+        )
+        with open(os.path.join(sm_dir, "conv-live.json"), "r", encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh)["mode"], "auto")
+        out_orch = evaluate_hook(
+            {
+                "conversationId": "conv-live",
+                "invocationNum": 0,
+                "model": "Orchestrator (Neon)",
+                "lastUserInput": "批量补全后端 CRUD 接口与单元测试",
+            },
+            worker_cfg_path=cfg_path,
+            session_modes_dir=sm_dir,
+        )
+        self.assertIn("injectSteps", out_orch)
+        orch_msg = out_orch["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("Orchestrator Plan Mode", orch_msg)
+        self.assertIn("exit_plan_mode", orch_msg)
+
+        # 10. Fresh install (missing agy-worker.json) is disabled by default -> 0 tokens silent,
+        #     while per-session "开启 worker" opts that session in cleanly.
+        missing_cfg = os.path.join(tmp, "nonexistent-worker.json")
+        self.assertEqual(
+            evaluate_hook(
+                {
+                    "conversationId": "conv-fresh",
+                    "invocationNum": 0,
+                    "lastUserInput": "批量补全后端 CRUD 接口与单元测试",
+                },
+                worker_cfg_path=missing_cfg,
+                session_modes_dir=sm_dir,
+            ),
+            {},
+        )
+        evaluate_hook(
+            {"conversationId": "conv-fresh", "invocationNum": 0, "lastUserInput": "开启 worker"},
+            worker_cfg_path=missing_cfg,
+            session_modes_dir=sm_dir,
+        )
+        out_optin = evaluate_hook(
+            {
+                "conversationId": "conv-fresh",
+                "invocationNum": 0,
+                "lastUserInput": "批量补全后端 CRUD 接口与单元测试",
+            },
+            worker_cfg_path=missing_cfg,
+            session_modes_dir=sm_dir,
+        )
+        self.assertIn("injectSteps", out_optin)
+
 
 if __name__ == "__main__":
     unittest.main()

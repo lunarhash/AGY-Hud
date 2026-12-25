@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.9.0 (2026-12-25)
+
+### Orchestrator Dual-Model Tracking, Split Telemetry, `/swarm`, Auto-Router Fix & Resilience
+- **Orchestrator Dual-Model Topology & Split Telemetry (`agy_hud/renderer.py`, `agy_hud/config.py`, `agy_hud/transcript.py`)**: Reads configured `orchestrator.planner` & `orchestrator.executor` from `~/.gemini/antigravity-cli/settings.json` (mtime-cached `<0.05ms`), live-highlights Planner vs Executor turns (`[Orch · Carbon·high → ▸Neon·high]`, plus configurable `display.orchestratorStyle`: `both` / `active` / `mini` and narrow-pane `[Orch C(H)→▸N(H)]`), and tracks Planner vs Executor steps & Executor token share (`💬 4 (P:1·E:3 E:76%)`).
+- **Orchestrator Quota Bucket Routing Fix & Burn-Out ETA (`agy_hud/renderer.py`)**: Fixes `select_quota_buckets()` misclassifying `Orchestrator (...)` as a third-party (`3p`) model, and adds projected quota exhaustion countdowns (`⚡~1h15m→0%` / `⚡~1h15m空`) when burn rate will hit `0%` before reset.
+- **Native `/swarm` Roster & `agy v1.6+` `statusLine` Telemetry (`agy_hud/transcript.py`, `agy_hud/renderer.py`)**:
+  - Reads `<brain>/<conv>/.system_generated/swarm/members.json` to display active/idle `/swarm` workers (`🐝 Swarm ▸ 2 (api, ui) · 1 idle`).
+  - Uses native `subagents` (`running` vs `completed`: `🤖 ▸ Researcher · ✓1`) and zero-I/O `context_window.current_usage` cache hit percentage.
+  - Adds actionable Line 1 badges for `tool_confirmation_pending` (`⚠ Approve` / `⚠ 待确认`), `pending_input_count` (`📥 +N`), `vim.mode`, and semantic `agent_state` colors (`error`, `reviewing`).
+  - Upgrades context meter with two-stage warnings (`exceeds_200k_tokens` / `>=200k` amber TTFT zone + high-water `(/compact)` hint).
+- **MCP & `agy-fast` Tool Shortening + Target Extraction (`agy_hud/renderer.py`, `agy_hud/transcript.py`)**: Maps `mcp_agy-fast_fast_*` and built-in tools (`FastSearch`, `FastEdit`, `FastCheck`, `Outline`, `Slices`, `PlanExit`, `Swarm`, `srv:tool`) and extracts `edits[0].path`, `toolSummary`, and `call_mcp_tool` targets.
+- **Zero-Tool Mode Persistence & Orchestrator-Aware Auto-Router (`hooks/auto_router.py`)**: Saying `"这个会话你全权做"` / `"关闭自动派单提醒"` / `"重度省流"` / `"开启 worker"` now persists session state directly inside the `PreInvocation` hook (`0ms`, works even during read-only Plan Mode); Orchestrator prompts receive Plan-Mode-safe Executor delegation instructions.
+- **Git Large-Repo Timeout Fallback & Worktree/Rebase Badges (`agy_hud/git_info.py`)**: Falls back to pure-Python `.git/HEAD` reading (`0.02ms`) with 15s adaptive backoff when `git status` times out on huge repos, and detects git worktrees (`⎇`) and `REBASE`/`MERGE`/`PICK`/`BISECT` states.
+- **Automatic Orphan Cache GC & `agy-hud clean` (`agy_hud/config.py`, `agy_hud/updater.py`, `agy_hud/cli.py`, `agy_worker/cli.py`)**: Sweeps expired `tx_*.json`, `git_*.json`, `agy-session-modes/*.json`, and `agy-workers-stats/*.json` daily in the background updater and on demand via `agy-hud clean [--days N|--all]`.
+- **Automatic Silent Background Update (`agy_hud/updater.py`, `agy_hud/config.py`, `agy_hud/cli.py`)**: When `display.autoUpdate` is enabled (default `true`) and GitHub publishes a newer release (with tag API fallback), the daily background check safely runs `git pull --ff-only` if the local working tree is clean — automatically upgrading on the next 300ms HUD tick (falling back to the `↑vX.Y.Z` reminder if dirty or disabled).
+- **`agy-worker` Disabled by Default / Opt-In Only (`agy_worker/config.py`, `agy_worker/runner.py`, `agy_hud/config.py`, `agy_hud/cli.py`, `hooks/auto_router.py`, `rules/AGENTS.md`)**: Fresh installs and defaults now ship with `enabled: false`, `autoNudge: false`, and `showDevin/showSavings: false` so AGY-Hud runs as a pure, zero-noise statusline HUD out of the box; opt in anytime per-session (`"开启 worker"` / `agy-worker session set auto`) or globally (`agy-worker config set enabled true`).
+- **Live `settings.json`-Aware Preview, TUI Config & Docs Sync (`agy_hud/cli.py`, `README.md`, `docs/README.zh-CN.md`, `skills/agy-hud/SKILL.md`)**: `agy-hud preview`, `themes`, `bars`, `config`, and `doctor` reflect your live configured model / Orchestrator pairing and cache stats.
+
+---
+
 ## v1.8.3 (2026-11-27)
 
 ### Full-Mode Transcript Telemetry & Layout Fix

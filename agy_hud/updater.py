@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ import urllib.request
 from typing import Optional, Tuple
 
 GITHUB_RELEASES_API = "https://api.github.com/repos/lunarhash/AGY-Hud/releases/latest"
+GITHUB_TAGS_API = "https://api.github.com/repos/lunarhash/AGY-Hud/tags?per_page=1"
 CHECK_INTERVAL_SECONDS = 86400.0  # Once per 24 hours
 CACHE_FILENAME = "update-check.json"
 
@@ -42,23 +44,60 @@ def clear_update_cache(cache_dir: str) -> None:
         pass
 
 
+def try_auto_update_repo(repo_root: str, timeout: float = 12.0) -> bool:
+    """Silently fast-forward a clean git checkout of AGY-Hud. Never touches dirty working trees."""
+    if not repo_root or not os.path.isdir(os.path.join(repo_root, ".git")):
+        return False
+    if not shutil.which("git"):
+        return False
+    try:
+        st = subprocess.run(
+            ["git", "-C", repo_root, "status", "--porcelain"],
+            capture_output=True,
+            text=True,
+            timeout=3.0,
+        )
+        if st.returncode != 0 or st.stdout.strip() != "":
+            return False
+        pull = subprocess.run(
+            ["git", "-C", repo_root, "pull", "--ff-only", "--quiet"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        return pull.returncode == 0
+    except Exception:
+        return False
+
+
 def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
-    """Fetch latest release tag from GitHub and persist to local cache."""
+    """Fetch latest release tag from GitHub, optionally auto-update clean repo, and persist cache."""
     os.makedirs(cache_dir, exist_ok=True)
     p = _cache_path(cache_dir)
     now = time.time()
     latest = ""
+    headers = {"User-Agent": "AGY-Hud-Updater", "Accept": "application/vnd.github+json"}
     try:
-        req = urllib.request.Request(
-            GITHUB_RELEASES_API,
-            headers={"User-Agent": "AGY-Hud-Updater", "Accept": "application/vnd.github+json"},
-        )
+        req = urllib.request.Request(GITHUB_RELEASES_API, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
         tag = str(data.get("tag_name") or "").strip().lstrip("vV")
         if tag:
             latest = tag
     except Exception:
+        # Fallback to latest git tag if /releases/latest is unavailable
+        try:
+            req_t = urllib.request.Request(GITHUB_TAGS_API, headers=headers)
+            with urllib.request.urlopen(req_t, timeout=timeout) as resp:
+                tags = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if isinstance(tags, list) and tags and isinstance(tags[0], dict):
+                tag = str(tags[0].get("name") or "").strip().lstrip("vV")
+                if tag:
+                    latest = tag
+        except Exception:
+            pass
+
+    if not latest:
         # Preserve previous latest version on transient network error so we don't spam retries
         try:
             if os.path.isfile(p):
@@ -68,13 +107,37 @@ def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
         except Exception:
             pass
 
+    auto_updated_to = ""
+    try:
+        from . import __version__
+        from .config import load_config
+
+        cfg = load_config()
+        auto_upd = bool((cfg.get("display") or {}).get("autoUpdate", True))
+        if auto_upd and latest and is_newer_version(latest, __version__):
+            repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            if try_auto_update_repo(repo_root):
+                auto_updated_to = latest
+    except Exception:
+        pass
+
     payload = {"checked_at": now, "latest": latest}
+    if auto_updated_to:
+        payload["auto_updated_to"] = auto_updated_to
     tmp = f"{p}.tmp.{os.getpid()}"
     try:
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(payload, fh)
         os.replace(tmp, p)
     except OSError:
+        pass
+
+    # Piggyback daily orphan cache GC in this detached background subprocess (0ms on render path)
+    try:
+        from .config import prune_hud_cache
+
+        prune_hud_cache(cache_dir, retention_days=14)
+    except Exception:
         pass
     return latest or None
 

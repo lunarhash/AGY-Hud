@@ -9,7 +9,9 @@ description: >-
   workers, or checking token savings.
 ---
 
-# AGY Worker Skill (v1.8)
+# AGY Worker Skill (v1.9 — Disabled by Default · Opt-In)
+
+> **Default State**: `agy-worker` is **disabled by default** on fresh installs (`enabled: false`, `autoNudge: false`, HUD worker badges `false`). Enable per-session (`agy-worker session set auto` / `"开启 worker"`) or globally (`agy-worker config set enabled true`) only when desired.
 
 ## Per-Session Mode Commands (Never Mutates Global Config)
 

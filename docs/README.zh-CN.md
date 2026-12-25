@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.7.0-38bdf8?style=flat-square" alt="Version v1.7.0" />
+  <img src="https://img.shields.io/badge/version-v1.9.0-38bdf8?style=flat-square" alt="Version v1.9.0" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -35,11 +35,12 @@
 Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full`（全量遥测预设：含 Token 明细、对话轮数、耗时、缓存命中率、操作目标与子智能体）
+### `full`（全量遥测预设：含 Orchestrator 双模型分流、Token 明细、对话轮数、耗时、缓存命中率、操作目标、`/swarm` 与子智能体）
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
-Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
-▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
+[Orch · Carbon·high → ▸Neon·high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74%) │ ⏱ 18m │ cache 86%
+5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ FastEdit renderer.py +1 │ ✓ Read ×14 · ✓ FastSearch ×8 │ 🐝 Swarm ▸ 2 (api, ui) · 1 待命
 ```
 
 ### `compact`（单行紧凑预设）
@@ -51,14 +52,14 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h ██████
 
 ## 核心特性
 
+- **Orchestrator 双模型拓扑 & 分阶段遥测**：直接读取 `settings.json` 中的 Planner / Executor 及各自 Effort 等级，实时高亮当前活跃端（`[Orch · Carbon·high → ▸Neon·high]`，支持 `display.orchestratorStyle` 切换），精准路由 Gemini / `3p` 额度池，并展示分阶段步数与 Executor Token 分流占比（`💬 8 (P:3·E:7 E:74%)`）。
 - **高精度亚像素进度条 (`smooth` & `braille`)**：默认支持 80 级精细刻度的 1/8 步进平滑块（`█▉▊▋▌▍▎▏`）与盲文点阵（`⣿⣷⣧⣇`），同时提供 `block`、`dot`、`line`、`shaded` 共 6 种样式。
-- **双周期额度同屏常驻 (`5h` + `7d` 周额度) & 配速刻度**：实时显示短期滚动窗口（`5h`）与周度上限（`7d` / `weekly`），支持重置倒计时（`↻`）、超速消耗预警（`⚡`）与进度条内嵌目标刻度线（`│`）。
-- **智能模型池切换**：使用 Gemini 模型时展示 `gemini-5h` / `gemini-weekly`；切换到 Claude / GPT 等第三方模型时自动切换为 `3p 5h` / `3p 7d` 额度池。
-- **实时目标文件追踪与增量缓存（热渲染 `0.10ms`）**：对 `transcript.jsonl` 与 Git 状态提供智能增量缓存，实时展示正在修改的目标文件或命令（`▸ Edit renderer.py`）、按频次排序的工具统计（`✓ Write ×20`）、子智能体（`🤖 Image Generator`）、对话轮数（`💬 8`）与缓存命中率。
-- **上下文满载提醒 (`/compact`)**：当上下文使用率达到 `≥85%` 时自动显示 `(/compact)` 压缩建议提示。
+- **双周期额度 (`5h` + `7d`)、配速刻度与预计耗尽倒计时**：同屏常驻短期滚动窗口与周额度，高速消耗面临提前见底时自动显示预计耗尽倒计时（`⚡~1h15m空`）与进度条目标刻度（`│`）。
+- **原生 `agy v1.6+` 遥测、`/swarm` 蜂群与 MCP 工具美化**：优先采用零 I/O 的 `current_usage` 缓存命中率、原生运行中/已完成子智能体区分、原生 `/swarm` 成员状态（`🐝 Swarm`）、`⚠ 待确认` / `📥 +N` / `vim.mode` 提醒、`agy-fast` & MCP 工具短名（`FastSearch`、`FastEdit`、`srv:tool`）以及 Git Worktree (`⎇`) / `REBASE` / 大仓库超时降级保护。
+- **两段式上下文预警、静默自动更新 & 缓存自动回收**：突破 `200k`（`exceeds_200k_tokens`）先行黄色预警，高水位给出 `(/compact)` 提示；当 GitHub 发布新版本且本地工作区干净时，后台每日静默 `git pull --ff-only` 自动更新（`display.autoUpdate: true`）并自动回收过期孤儿缓存（同时支持 `agy-hud clean`）。
 - **8 套主题、4 种分隔符与 7 国语言标签**：内置 `default`、`catppuccin`、`tokyo-night`、`dracula`、`rose-pine`、`nord`、`gruvbox`、`solarized` 主题，原生支持 `en` / `zh` / `zh-tw` / `ja` / `ko` / `es` / `ru` 七种语言标签对齐。
 - **交互式 TUI 面板、诊断自检与跨机同步**：内置 `agy-hud config` 实时彩色预览面板、`agy-hud doctor` 性能自检，以及 `agy-hud export` / `import` 多设备配置同步。
-- **内置多后端粗活派单引擎 (`agy-worker` + 状态栏 `[围观]` 点击弹终端)**：自动将大批量 CRUD、单测、迁移与批量修错卸载到本机 **Devin（免费 `swe-2-1-high`/`xhigh`/`max`，默认 Bypass 启动 + 付费模型防呆锁）**、**Codex** 或 **Claude Code** CLI；状态栏实时显示进度，**Cmd+Click `[围观]`**（或 `agy-worker watch`）即刻弹出独立终端盯屏；默认全局会话开启，任意对话说一句“**这个会话你全权做**”或 `/agy-worker off` 即可单会话关闭。
+- **可选多后端派单引擎 (`agy-worker`，默认关闭按需开启)**：全新安装默认关闭（`enabled: false`、`autoNudge: false`、`showDevin: false`），让 AGY-Hud 开箱即纯净无干扰；需要把批量后端 CRUD/单测卸载给本机 Devin / Codex / Claude CLI 时，随时说一句“**开启 worker**” / `agy-worker session set auto` 单会话开启，或执行 `agy-worker config set enabled true` 全局启用。
 
 ```text
 [Gemini 4 Carbon · high] Ultra │ auto │ ~/project │ ⚡ W:46% (省82k)

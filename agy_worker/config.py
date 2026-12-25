@@ -29,7 +29,7 @@ CONFIG_PATH = os.path.expanduser("~/.gemini/config/agy-worker.json")
 LOG_DIR = os.environ.get("AGY_WORKER_LOG_DIR", "/tmp/agy-workers")
 
 DEFAULT_USER_CONFIG: Dict[str, Any] = {
-    "enabled": True,
+    "enabled": False,
     "defaultBackend": "devin",
     "defaultModel": "swe-2-1-max",
     "fallbackModels": ["swe-2-1-xhigh"],
@@ -40,7 +40,7 @@ DEFAULT_USER_CONFIG: Dict[str, Any] = {
     "terminal": "auto",
     "idleTimeout": 180,
     "maxTimeout": 1800,
-    "autoNudge": True,
+    "autoNudge": False,
     "defaultDenyPaths": [],
     "maxReplays": 50,
     "maxSnapshots": 30,

@@ -4,7 +4,8 @@ from __future__ import annotations
 import copy
 import json
 import os
-from typing import Any, Dict
+import time
+from typing import Any, Dict, Tuple
 
 CONFIG_DIR = os.environ.get(
     "AGY_HUD_CONFIG_DIR",
@@ -16,6 +17,29 @@ AGY_SETTINGS_PATH = os.environ.get(
     "AGY_SETTINGS_PATH",
     os.path.expanduser("~/.gemini/antigravity-cli/settings.json"),
 )
+
+_AGY_SETTINGS_CACHE: Dict[str, Tuple[int, int, Dict[str, Any]]] = {}
+
+
+def load_agy_settings(path: str | None = None) -> Dict[str, Any]:
+    """Read Antigravity CLI settings.json with (size, mtime_ns) in-memory caching."""
+    target_path = path or os.environ.get("AGY_SETTINGS_PATH") or AGY_SETTINGS_PATH
+    if not target_path or not os.path.isfile(target_path):
+        return {}
+    try:
+        st = os.stat(target_path)
+        sig = (st.st_size, st.st_mtime_ns)
+        cached = _AGY_SETTINGS_CACHE.get(target_path)
+        if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+            return cached[2]
+        with open(target_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            _AGY_SETTINGS_CACHE[target_path] = (sig[0], sig[1], data)
+            return data
+    except Exception:
+        pass
+    return {}
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     "preset": "essential",
@@ -42,6 +66,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "display": {
         "showModel": True,
         "showEffort": True,
+        "orchestratorStyle": "both",  # "both" | "active" | "mini"
         "showTier": True,
         "showMode": True,
         "showPath": True,
@@ -53,10 +78,11 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "showTools": "working",    # "working" | True | False
         "showToolTargets": True,   # Show active target filename / command summary
         "showAgents": True,
-        "showDevin": True,
-        "showSavings": True,        # Show estimated tokens & % saved vs running 100% on main model
+        "showDevin": False,         # Opt-in: agy-worker is disabled by default on fresh installs
+        "showSavings": False,       # Opt-in: show worker intervention ratio & saved tokens
         "workerScope": "session",   # "session" (current chat only) | "workspace" | "all"
         "checkUpdates": True,       # Daily non-blocking GitHub release check
+        "autoUpdate": True,         # Silently git pull --ff-only in background when clean & newer release exists
         "showTasks": True,
         "showTurns": False,
         "showDuration": False,
@@ -90,7 +116,8 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showTools": "working",
             "showToolTargets": True,
             "showAgents": True,
-            "showDevin": True,
+            "showDevin": False,
+            "showSavings": False,
             "showTasks": True,
             "showTurns": False,
             "showDuration": False,
@@ -122,7 +149,8 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showTools": True,
             "showToolTargets": True,
             "showAgents": True,
-            "showDevin": True,
+            "showDevin": False,
+            "showSavings": False,
             "showTasks": True,
             "showTurns": True,
             "showDuration": True,
@@ -154,7 +182,8 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showTools": False,
             "showToolTargets": False,
             "showAgents": False,
-            "showDevin": True,
+            "showDevin": False,
+            "showSavings": False,
             "showTasks": True,
             "showTurns": False,
             "showDuration": False,
@@ -187,6 +216,7 @@ PRESETS: Dict[str, Dict[str, Any]] = {
             "showToolTargets": False,
             "showAgents": False,
             "showDevin": False,
+            "showSavings": False,
             "showTasks": False,
             "showTurns": False,
             "showDuration": False,
@@ -393,3 +423,57 @@ def set_by_dotted_key(cfg: Dict[str, Any], dotted_key: str, raw_value: str) -> D
         cur = cur[p]
     cur[parts[-1]] = val
     return cfg
+
+
+def prune_hud_cache(
+    cache_dir: str | None = None,
+    retention_days: int = 14,
+    now: float | None = None,
+) -> Dict[str, int]:
+    """Prune expired HUD transcript/git caches, orphan session modes, and old worker stats."""
+    cdir = cache_dir or CACHE_DIR
+    cur_now = time.time() if now is None else float(now)
+    days = int(retention_days)
+    cutoff = (cur_now + 1.0) if days <= 0 else (cur_now - days * 86400.0)
+    counts = {"hud_caches": 0, "session_modes": 0, "worker_stats": 0}
+    if not cdir or not os.path.isdir(cdir):
+        return counts
+
+    try:
+        for entry in os.scandir(cdir):
+            if not entry.is_file():
+                continue
+            name = entry.name
+            if not (
+                (name.startswith("tx_") and name.endswith(".json"))
+                or (name.startswith("git_") and name.endswith(".json"))
+                or ".tmp." in name
+            ):
+                continue
+            try:
+                if entry.stat().st_mtime < cutoff:
+                    os.remove(entry.path)
+                    counts["hud_caches"] += 1
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    for sub, key in (("agy-session-modes", "session_modes"), ("agy-workers-stats", "worker_stats")):
+        sdir = os.path.join(cdir, sub)
+        if not os.path.isdir(sdir):
+            continue
+        try:
+            for entry in os.scandir(sdir):
+                if not entry.is_file() or not entry.name.endswith(".json"):
+                    continue
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        os.remove(entry.path)
+                        counts[key] += 1
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    return counts

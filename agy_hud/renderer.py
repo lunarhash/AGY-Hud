@@ -5,10 +5,10 @@ import datetime
 import os
 import re
 import unicodedata
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from . import __version__
-from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES
+from .config import BAR_CHARS, CACHE_DIR, SEPARATORS, THEMES, load_agy_settings
 from .devin_info import (
     extract_conversation_id,
     format_devin_compact_badge,
@@ -18,7 +18,7 @@ from .devin_info import (
     get_session_worker_savings,
 )
 from .git_info import get_git_status
-from .transcript import parse_transcript, resolve_transcript_path
+from .transcript import get_swarm_status, parse_transcript, resolve_transcript_path
 from .updater import check_for_update_cached
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
@@ -33,17 +33,193 @@ TOOL_DISPLAY_NAMES = {
     "run_command": "Bash",
     "search_web": "Web",
     "invoke_subagent": "Agent",
+    "define_subagent": "DefAgent",
+    "manage_subagents": "Agents",
     "send_message": "Msg",
     "manage_task": "Task",
     "ask_question": "Ask",
     "run_workflow": "Workflow",
     "grep_search": "Grep",
     "find_by_name": "Find",
+    "list_dir": "Ls",
+    "exit_plan_mode": "PlanExit",
+    "update_steps": "Steps",
+    "schedule": "Cron",
+    "swarm": "Swarm",
+    "call_mcp_tool": "MCP",
+    "list_resources": "MCPRes",
+    "read_resource": "MCPRead",
+    "mcp_agy-fast_fast_batch_search": "FastSearch",
+    "mcp_agy-fast_fast_apply_edits": "FastEdit",
+    "mcp_agy-fast_fast_run_checks": "FastCheck",
+    "mcp_agy-fast_fast_quick_outline": "Outline",
+    "mcp_agy-fast_fast_read_slices": "Slices",
+}
+
+GEMINI_TOKENS = {"gemini", "neon", "carbon", "helium", "hydrogen", "argon", "flash", "pro"}
+EFFORT_ABBR = {"low": "L", "medium": "M", "high": "H", "xhigh": "XH", "max": "MAX"}
+TINY_MODEL_MAP = {
+    "carbon": "C",
+    "neon": "N",
+    "helium": "He",
+    "hydrogen": "Hy",
+    "argon": "Ar",
+    "flash": "Fl",
+    "pro": "P",
+    "opus": "Op",
+    "sonnet": "So",
+    "haiku": "Ha",
 }
 
 
 def short_tool_name(name: str) -> str:
-    return TOOL_DISPLAY_NAMES.get(name, name)
+    if name in TOOL_DISPLAY_NAMES:
+        return TOOL_DISPLAY_NAMES[name]
+    if name.startswith("mcp_"):
+        rest = name[4:]
+        if rest.startswith("agy-fast_fast_"):
+            sub = rest[len("agy-fast_fast_") :]
+            return "Fast" + "".join(w.capitalize() for w in sub.split("_") if w)
+        if "_" in rest:
+            srv, tool = rest.split("_", 1)
+            if tool.startswith(f"{srv}_"):
+                tool = tool[len(srv) + 1 :]
+            if len(tool) > 14:
+                tool = tool[:13] + "…"
+            return f"{srv}:{tool}"
+        return rest[:16]
+    return name
+
+
+def parse_model_spec(raw: str, default_effort: str = "") -> Dict[str, str]:
+    text = (raw or "").strip()
+    effort = (default_effort or "").strip().lower()
+    if effort == "extra":
+        effort = "xhigh"
+
+    m_paren = re.search(r"\s*\((low|medium|high|xhigh|extra|max)\)\s*$", text, flags=re.IGNORECASE)
+    if m_paren:
+        eff_found = m_paren.group(1).lower()
+        effort = "xhigh" if eff_found == "extra" else eff_found
+        text = text[: m_paren.start()].strip()
+    elif " " not in text and "-" in text:
+        m_slug = re.search(r"-(low|medium|high|xhigh|extra|max)$", text, flags=re.IGNORECASE)
+        if m_slug:
+            eff_found = m_slug.group(1).lower()
+            effort = "xhigh" if eff_found == "extra" else eff_found
+            text = text[: m_slug.start()].strip()
+        text = " ".join(w.capitalize() for w in text.split("-") if w)
+
+    full = text or "Gemini"
+    short = re.sub(r"^(?:Gemini(?:\s+\d+(?:\.\d+)?)?|Claude)\s+", "", full, flags=re.IGNORECASE).strip() or full
+    toks = re.findall(r"[a-zA-Z]+", short.lower())
+    tiny = TINY_MODEL_MAP.get(toks[0], short[:2]) if toks else short[:2]
+    return {"full": full, "short": short, "tiny": tiny, "effort": effort}
+
+
+def resolve_orchestrator(
+    data: Dict[str, Any],
+    raw_model_name: str,
+    raw_model_id: str,
+    tx_info: Dict[str, Any],
+) -> Dict[str, Any] | None:
+    if "orchestrator" not in raw_model_name.lower() and "orchestrator" not in raw_model_id.lower():
+        return None
+
+    orch_obj = data.get("orchestrator") if isinstance(data.get("orchestrator"), dict) else None
+    if not orch_obj:
+        sdata = load_agy_settings()
+        orch_obj = sdata.get("orchestrator") if isinstance(sdata.get("orchestrator"), dict) else {}
+
+    hint_planner = ""
+    m_hint = re.search(r"\(([^)]+)\)", raw_model_name)
+    if m_hint:
+        h = m_hint.group(1).strip()
+        if h.lower() not in ("low", "medium", "high", "xhigh", "extra", "max"):
+            if " " in h or "gemini" in h.lower() or "claude" in h.lower():
+                hint_planner = h
+            elif h.lower() in GEMINI_TOKENS:
+                hint_planner = f"Gemini {h}"
+            else:
+                hint_planner = h
+
+    planner_raw = str(orch_obj.get("planner") or "").strip() or hint_planner or "Gemini Neon"
+    executor_raw = str(orch_obj.get("executor") or "").strip() or "Gemini Helium"
+    p_spec = parse_model_spec(planner_raw)
+    e_spec = parse_model_spec(executor_raw)
+
+    active_role = "planner"
+    if tx_info.get("exited_plan_mode"):
+        active_role = "executor"
+    elif tx_info.get("latest_model"):
+        m_low = str(tx_info["latest_model"]).lower()
+        m_toks = set(re.findall(r"[a-z0-9]+", m_low))
+        p_key = p_spec["short"].lower().split()[0]
+        e_key = e_spec["short"].lower().split()[0]
+        p_match = p_key in m_toks or p_key in m_low
+        e_match = e_key in m_toks or e_key in m_low
+        if p_match and not e_match:
+            active_role = "planner"
+        elif e_match and not p_match:
+            active_role = "executor"
+        elif p_spec["effort"] != e_spec["effort"]:
+            if e_spec["effort"] and e_spec["effort"] in m_toks:
+                active_role = "executor"
+            elif p_spec["effort"] and p_spec["effort"] in m_toks:
+                active_role = "planner"
+            else:
+                active_role = str(tx_info.get("orch_phase") or "planner")
+        else:
+            active_role = str(tx_info.get("orch_phase") or "planner")
+    elif tx_info.get("orch_phase") in ("planner", "executor"):
+        active_role = str(tx_info["orch_phase"])
+
+    return {"planner": p_spec, "executor": e_spec, "active": active_role}
+
+
+def compute_orch_split(
+    orch_info: Dict[str, Any], tx_info: Dict[str, Any]
+) -> Tuple[int, int, Optional[int]]:
+    """Compute (planner_steps, executor_steps, executor_token_pct) for Orchestrator sessions."""
+    p_key = orch_info["planner"]["short"].lower().split()[0]
+    e_key = orch_info["executor"]["short"].lower().split()[0]
+    m_stats = tx_info.get("model_stats")
+    p_steps = 0
+    e_steps = 0
+    p_tok = 0
+    e_tok = 0
+
+    if isinstance(m_stats, dict) and m_stats and p_key != e_key:
+        for slug, st in m_stats.items():
+            if not isinstance(st, dict):
+                continue
+            s_low = str(slug).lower()
+            s_toks = set(re.findall(r"[a-z0-9]+", s_low))
+            steps = int(st.get("steps") or 0)
+            toks = int(st.get("tokens") or 0)
+            p_hit = p_key in s_toks or p_key in s_low
+            e_hit = e_key in s_toks or e_key in s_low
+            if p_hit and not e_hit:
+                p_steps += steps
+                p_tok += toks
+            elif e_hit and not p_hit:
+                e_steps += steps
+                e_tok += toks
+
+    if (p_steps + e_steps) == 0:
+        ph = tx_info.get("phase_stats")
+        if isinstance(ph, dict):
+            p_obj = ph.get("planner") if isinstance(ph.get("planner"), dict) else {}
+            e_obj = ph.get("executor") if isinstance(ph.get("executor"), dict) else {}
+            p_steps = int(p_obj.get("steps") or 0)
+            e_steps = int(e_obj.get("steps") or 0)
+            p_tok = int(p_obj.get("tokens") or 0)
+            e_tok = int(e_obj.get("tokens") or 0)
+
+    exec_pct: Optional[int] = None
+    if e_steps > 0 and (p_tok + e_tok) > 0:
+        exec_pct = int(round((e_tok / (p_tok + e_tok)) * 100.0))
+    return p_steps, e_steps, exec_pct
 
 
 I18N = {
@@ -63,6 +239,7 @@ I18N = {
         "cache": "cache",
         "turns": "turns",
         "saved": "saved",
+        "approve": "Approve",
     },
     "zh": {
         "ctx_long": "上下文",
@@ -80,6 +257,7 @@ I18N = {
         "cache": "缓存",
         "turns": "轮",
         "saved": "省",
+        "approve": "待确认",
     },
     "zh-tw": {
         "ctx_long": "上下文",
@@ -97,6 +275,7 @@ I18N = {
         "cache": "快取",
         "turns": "輪",
         "saved": "省",
+        "approve": "待確認",
     },
     "ja": {
         "ctx_long": "コンテキスト",
@@ -114,6 +293,7 @@ I18N = {
         "cache": "キャッシュ",
         "turns": "ターン",
         "saved": "節約",
+        "approve": "承認待ち",
     },
     "ko": {
         "ctx_long": "컨텍스트",
@@ -131,6 +311,7 @@ I18N = {
         "cache": "캐시",
         "turns": "턴",
         "saved": "절약",
+        "approve": "승인대기",
     },
     "es": {
         "ctx_long": "Contexto",
@@ -148,6 +329,7 @@ I18N = {
         "cache": "caché",
         "turns": "turnos",
         "saved": "ahorrado",
+        "approve": "Aprobar",
     },
     "ru": {
         "ctx_long": "Контекст",
@@ -165,6 +347,7 @@ I18N = {
         "cache": "кэш",
         "turns": "ходов",
         "saved": "экон.",
+        "approve": "Подтв.",
     },
 }
 
@@ -376,14 +559,27 @@ def bucket_label(key: str, lang: str, show_provider_prefix: bool) -> str:
 
 
 def select_quota_buckets(
-    quota_obj: Any, model_name: str, windows_filter: str
+    quota_obj: Any,
+    model_name: str,
+    windows_filter: str,
+    orch_info: Dict[str, Any] | None = None,
 ) -> Tuple[List[Tuple[str, float, float | None]], bool]:
     if not isinstance(quota_obj, dict) or not quota_obj:
         return [], False
 
-    model_low = model_name.lower()
-    model_tokens = set(re.findall(r"[a-z0-9]+", model_low))
-    is_gemini = "gemini" in model_low
+    if orch_info:
+        active_role = str(orch_info.get("active") or "planner")
+        standby_role = "executor" if active_role == "planner" else "planner"
+        active_tokens = set(re.findall(r"[a-z0-9]+", orch_info[active_role]["full"].lower()))
+        standby_tokens = set(re.findall(r"[a-z0-9]+", orch_info[standby_role]["full"].lower()))
+        is_gemini = bool(active_tokens & GEMINI_TOKENS)
+        model_tokens = active_tokens | (
+            standby_tokens if bool(standby_tokens & GEMINI_TOKENS) == is_gemini else set()
+        )
+    else:
+        model_low = model_name.lower()
+        model_tokens = set(re.findall(r"[a-z0-9]+", model_low))
+        is_gemini = bool(model_tokens & GEMINI_TOKENS)
     win_mode = str(windows_filter or "both").lower()
 
     parsed: List[Tuple[str, float, float | None]] = []
@@ -508,19 +704,40 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
 
     # Parse model & effort
     model_obj = data.get("model")
-    model_name = "Gemini"
+    raw_model_name = "Gemini"
+    raw_model_id = ""
     effort = ""
     if isinstance(model_obj, dict):
-        model_name = str(model_obj.get("display_name") or model_obj.get("id") or "Gemini")
+        raw_model_name = str(model_obj.get("display_name") or model_obj.get("id") or "Gemini")
+        raw_model_id = str(model_obj.get("id") or "")
         effort = str(model_obj.get("effort") or "").strip().lower()
     elif isinstance(model_obj, str) and model_obj:
-        model_name = model_obj
+        raw_model_name = model_obj
+        raw_model_id = model_obj
 
-    m_paren = re.search(r"\s*\((low|medium|high|xhigh|max)\)\s*$", model_name, flags=re.IGNORECASE)
+    if effort == "extra":
+        effort = "xhigh"
+
+    is_orchestrator = ("orchestrator" in raw_model_name.lower()) or ("orchestrator" in raw_model_id.lower())
+    model_name = raw_model_name
+    m_paren = re.search(r"\s*\((low|medium|high|xhigh|extra|max)\)\s*$", model_name, flags=re.IGNORECASE)
     if m_paren:
         if not effort:
-            effort = m_paren.group(1).lower()
+            eff_p = m_paren.group(1).lower()
+            effort = "xhigh" if eff_p == "extra" else eff_p
         model_name = model_name[: m_paren.start()].strip()
+
+    # Pre-parse native context_window.current_usage for zero-I/O cache hit % & 200k detection
+    cw = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
+    cu = cw.get("current_usage") if isinstance(cw.get("current_usage"), dict) else None
+    native_cache_pct: float | None = None
+    cu_total_in = 0.0
+    if cu:
+        cu_in = float(cu.get("input_tokens") or 0) + float(cu.get("cache_creation_input_tokens") or 0)
+        cu_cache = float(cu.get("cache_read_input_tokens") or 0)
+        cu_total_in = cu_in + cu_cache
+        if cu_total_in > 0:
+            native_cache_pct = (cu_cache / cu_total_in) * 100.0
 
     # Optional worker savings, live running tokens & per-session mode lookup (<0.1ms)
     ws_obj = data.get("workspace") if isinstance(data.get("workspace"), dict) else {}
@@ -528,14 +745,19 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     hud_conv_id = extract_conversation_id(data)
     worker_scope = str(disp.get("workerScope") or "session")
     session_wmode = get_session_worker_mode(CACHE_DIR, conversation_id=hud_conv_id)
+    w_mode_pre = str(session_wmode.get("mode") or "auto")
+    w_pin_pre = str(session_wmode.get("model") or session_wmode.get("backend") or "")
+    session_opt_in = w_mode_pre == "heavy" or bool(w_pin_pre) or bool(session_wmode.get("explicit_on"))
+    show_devin_eff = bool(disp.get("showDevin", False)) or session_opt_in
+    show_savings_eff = bool(disp.get("showSavings", False)) or session_opt_in
     devin_workers = (
         get_devin_workers(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
-        if disp.get("showDevin", True)
+        if show_devin_eff
         else []
     )
     worker_savings = (
         get_session_worker_savings(CACHE_DIR, conversation_id=hud_conv_id, cwd=hud_cwd, scope=worker_scope)
-        if disp.get("showSavings", True)
+        if show_savings_eff
         else {"jobs": 0, "saved_tokens": 0, "saved_turns": 0}
     )
     live_running_tokens = sum(
@@ -548,12 +770,14 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     is_working = bool(agent_state and agent_state != "idle")
     show_tools_cfg = disp.get("showTools", "working")
     want_tools = (show_tools_cfg is True) or (show_tools_cfg == "working" and is_working)
+    has_native_subagents = isinstance(data.get("subagents"), list)
     need_transcript = bool(
-        want_tools
+        is_orchestrator
+        or want_tools
         or saved_tokens > 0
-        or disp.get("showAgents", True)
+        or (disp.get("showAgents", True) and not has_native_subagents)
         or disp.get("showDuration", False)
-        or disp.get("showCache", False)
+        or (disp.get("showCache", False) and native_cache_pct is None)
         or disp.get("showTurns", False)
     )
     tx_path = resolve_transcript_path(data, hud_conv_id) if need_transcript else None
@@ -568,22 +792,22 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             "subagents": [],
             "cache_hit_pct": None,
             "total_tokens": 0,
+            "latest_model": "",
+            "orch_phase": "planner",
+            "exited_plan_mode": False,
+            "model_stats": {},
+            "phase_stats": {"planner": {"steps": 0, "tokens": 0}, "executor": {"steps": 0, "tokens": 0}},
         }
     )
+    orch_info = resolve_orchestrator(data, raw_model_name, raw_model_id, tx_info) if is_orchestrator else None
 
     # --- Line 1: Model / Mode / Path / Session Telemetry ---
     line1_parts: List[str] = []
 
     model_part_idx: Optional[int] = None
     model_no_tier: Optional[str] = None
+    model_ultra_short: str = ""
     if disp.get("showModel", True):
-        short_model = model_name
-        if layout == "compact":
-            short_model = re.sub(r"^Gemini\s+\d+(\.\d+)?\s+", "", model_name).strip() or model_name
-        effort_str = ""
-        if disp.get("showEffort", True) and effort:
-            e_col = sec if effort in ("high", "xhigh", "max") else (acc if effort == "medium" else dim)
-            effort_str = f"{dot_sep}{e_col}{effort}{rst}"
         tier_str = ""
         if disp.get("showTier", True):
             raw_tier = str(data.get("plan_tier") or "").strip()
@@ -593,17 +817,78 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         ver_str = ""
         if disp.get("showVersion", False) and data.get("version"):
             ver_str = f" {dim}v{data.get('version')}{rst}"
+
         model_part_idx = len(line1_parts)
-        model_no_tier = f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{ver_str}"
-        ultra_short_model = re.sub(r"^Gemini\s+", "", short_model).strip() or short_model
-        model_ultra_short = f"{acc}[{rst}{bold}{acc}{ultra_short_model}{rst}{effort_str}{acc}]{rst}"
-        line1_parts.append(f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{tier_str}{ver_str}")
+        if orch_info:
+            p_spec = orch_info["planner"]
+            e_spec = orch_info["executor"]
+            act = orch_info["active"]
+            p_eff = p_spec["effort"]
+            e_eff = e_spec["effort"]
+            show_eff = bool(disp.get("showEffort", True))
+
+            def _eff_col(ev: str) -> str:
+                return sec if ev in ("high", "xhigh", "max") else (acc if ev == "medium" else dim)
+
+            p_eff_seg = f"{dim}·{rst}{_eff_col(p_eff)}{p_eff}{rst}" if (show_eff and p_eff) else ""
+            e_eff_seg = f"{dim}·{rst}{_eff_col(e_eff)}{e_eff}{rst}" if (show_eff and e_eff) else ""
+            p_disp = (
+                f"{bold}{acc}▸{p_spec['short']}{rst}" if act == "planner" else f"{lbl}{p_spec['short']}{rst}"
+            ) + p_eff_seg
+            e_disp = (
+                f"{bold}{acc}▸{e_spec['short']}{rst}" if act == "executor" else f"{lbl}{e_spec['short']}{rst}"
+            ) + e_eff_seg
+            arrow = f"{dim}→{rst}" if layout == "compact" else f" {dim}→{rst} "
+            prefix_sep = " " if layout == "compact" else dot_sep
+            p_tiny_eff = f"({EFFORT_ABBR.get(p_eff, p_eff)})" if (show_eff and p_eff) else ""
+            e_tiny_eff = f"({EFFORT_ABBR.get(e_eff, e_eff)})" if (show_eff and e_eff) else ""
+            p_tiny = (
+                f"{bold}{acc}▸{p_spec['tiny']}{p_tiny_eff}{rst}"
+                if act == "planner"
+                else f"{lbl}{p_spec['tiny']}{p_tiny_eff}{rst}"
+            )
+            e_tiny = (
+                f"{bold}{acc}▸{e_spec['tiny']}{e_tiny_eff}{rst}"
+                if act == "executor"
+                else f"{lbl}{e_spec['tiny']}{e_tiny_eff}{rst}"
+            )
+            model_ultra_short = f"{acc}[{rst}{sec}Orch{rst} {p_tiny}{dim}→{rst}{e_tiny}{acc}]{rst}"
+
+            orch_style = str(disp.get("orchestratorStyle") or "both").strip().lower()
+            if orch_style == "active":
+                active_disp = p_disp if act == "planner" else e_disp
+                core_badge = f"{acc}[{rst}{sec}Orch{rst}{prefix_sep}{active_disp}{acc}]{rst}"
+            elif orch_style == "mini":
+                core_badge = model_ultra_short
+            else:
+                core_badge = f"{acc}[{rst}{sec}Orch{rst}{prefix_sep}{p_disp}{arrow}{e_disp}{acc}]{rst}"
+            model_no_tier = f"{core_badge}{ver_str}"
+            line1_parts.append(f"{core_badge}{tier_str}{ver_str}")
+        else:
+            short_model = model_name
+            if layout == "compact":
+                short_model = re.sub(r"^Gemini\s+\d+(\.\d+)?\s+", "", model_name).strip() or model_name
+            effort_str = ""
+            if disp.get("showEffort", True) and effort:
+                e_col = sec if effort in ("high", "xhigh", "max") else (acc if effort == "medium" else dim)
+                effort_str = f"{dot_sep}{e_col}{effort}{rst}"
+            model_no_tier = f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{ver_str}"
+            ultra_short_model = re.sub(r"^Gemini\s+", "", short_model).strip() or short_model
+            model_ultra_short = f"{acc}[{rst}{bold}{acc}{ultra_short_model}{rst}{effort_str}{acc}]{rst}"
+            line1_parts.append(f"{acc}[{rst}{bold}{acc}{short_model}{rst}{effort_str}{acc}]{rst}{tier_str}{ver_str}")
 
     if disp.get("showMode", True):
         mode = str(data.get("cycle_mode") or "auto").strip()
         m_colors = {"auto": warn, "plan": path_col, "accept-edits": ok}
         m_col = m_colors.get(mode.lower(), lbl)
         line1_parts.append(f"{m_col}{mode}{rst}")
+
+    vim_obj = data.get("vim")
+    if isinstance(vim_obj, dict) and vim_obj.get("mode"):
+        vmode = str(vim_obj.get("mode") or "").strip().upper()
+        if vmode:
+            vcol = ok if vmode == "INSERT" else (sec if "VISUAL" in vmode else acc)
+            line1_parts.append(f"{vcol}{vmode}{rst}")
 
     path_part_idx: Optional[int] = None
     path_cwd_raw = ""
@@ -623,15 +908,23 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     telemetry_parts: List[str] = []
     if disp.get("showTurns", False) and tx_info.get("turn_count", 0) > 0:
         t_cnt = int(tx_info["turn_count"])
-        telemetry_parts.append(f"{dim}💬 {t_cnt}{rst}")
+        if orch_info:
+            p_steps, e_steps, exec_pct = compute_orch_split(orch_info, tx_info)
+            if (p_steps + e_steps) > 0:
+                ratio_bit = f" {ok}E:{exec_pct}%{dim}" if exec_pct is not None else ""
+                telemetry_parts.append(f"{dim}💬 {t_cnt} (P:{p_steps}·E:{e_steps}{ratio_bit}){rst}")
+            else:
+                telemetry_parts.append(f"{dim}💬 {t_cnt}{rst}")
+        else:
+            telemetry_parts.append(f"{dim}💬 {t_cnt}{rst}")
 
     if disp.get("showDuration", False) and tx_info.get("duration_seconds") is not None:
         telemetry_parts.append(f"{dim}⏱ {fmt_duration(tx_info['duration_seconds'], compact=True)}{rst}")
 
-    if disp.get("showCache", False) and tx_info.get("cache_hit_pct") is not None:
-        ch_pct = tx_info["cache_hit_pct"]
-        if ch_pct > 0:
-            telemetry_parts.append(f"{dim}{tr['cache']} {ch_pct:.0f}%{rst}")
+    effective_cache_pct = native_cache_pct if native_cache_pct is not None else tx_info.get("cache_hit_pct")
+    if disp.get("showCache", False) and effective_cache_pct is not None:
+        if effective_cache_pct > 0:
+            telemetry_parts.append(f"{dim}{tr['cache']} {effective_cache_pct:.0f}%{rst}")
 
     if disp.get("showCost", False) and isinstance(data.get("cost"), dict):
         usd = float(data["cost"].get("total_usd") or 0.0)
@@ -681,11 +974,22 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         else:
             tok_tag = f"省{fmt_tokens(saved_tokens)}" if lang in ("zh", "zh-tw") else f"-{fmt_tokens(saved_tokens)}"
             line1_parts.append(f"{ok}⚡ W:{saved_pct:.0f}% ({tok_tag}){rst}")
-    elif disp.get("showDevin", True) and disp.get("showSavings", True) and w_mode != "solo":
+    elif disp.get("showDevin", False) and disp.get("showSavings", False) and w_mode != "solo":
         line1_parts.append(f"{dim}⚙ W:0%{rst}")
 
-    if is_working:
-        line1_parts.append(f"{ok}● {agent_state}{rst}")
+    pending_cnt = int(data.get("pending_input_count") or 0)
+    if pending_cnt > 0:
+        line1_parts.append(f"{acc}📥 +{pending_cnt}{rst}")
+
+    if bool(data.get("tool_confirmation_pending")):
+        line1_parts.append(f"{bold}{warn}⚠ {tr['approve']}{rst}")
+    elif is_working:
+        if agent_state == "error":
+            line1_parts.append(f"{crit}✗ error{rst}")
+        elif agent_state in ("reviewing", "authenticating"):
+            line1_parts.append(f"{warn}● {agent_state}{rst}")
+        else:
+            line1_parts.append(f"{ok}● {agent_state}{rst}")
 
     if disp.get("checkUpdates", True):
         newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True)
@@ -693,7 +997,6 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             line1_parts.append(f"{warn}↑v{newer}{rst}")
 
     # --- Line 2: Context & Quota Gauges ---
-    cw = data.get("context_window") if isinstance(data.get("context_window"), dict) else {}
     win_size = float(cw.get("context_window_size") or 0)
     if cw.get("used_percentage") is not None:
         ctx_pct = float(cw["used_percentage"])
@@ -706,16 +1009,21 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         ctx_pct = 0.0
     ctx_pct = max(0.0, min(100.0, ctx_pct))
 
-    if ctx_pct < 70.0:
-        c_col = ok
-    elif ctx_pct <= 85.0:
+    approx_used = (ctx_pct / 100.0) * win_size if win_size > 0 else 0.0
+    over_200k = bool(data.get("exceeds_200k_tokens")) or approx_used >= 200_000 or cu_total_in >= 200_000
+    high_compact_zone = (ctx_pct >= 85.0) or (
+        win_size >= 900_000 and (approx_used >= 450_000 or cu_total_in >= 450_000)
+    )
+
+    if high_compact_zone or ctx_pct > 85.0:
+        c_col = crit
+    elif over_200k or ctx_pct >= 70.0:
         c_col = warn
     else:
-        c_col = crit
+        c_col = ok
 
     ctx_val_mode = str(disp.get("contextValue") or "auto").lower()
     ctx_label = tr["ctx_long"] if (wide or ctx_val_mode == "both") else tr["ctx_short"]
-    approx_used = (ctx_pct / 100.0) * win_size if win_size > 0 else 0.0
 
     if ctx_val_mode == "remaining":
         rem_ctx = max(0.0, 100.0 - ctx_pct)
@@ -728,7 +1036,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     else:
         ctx_num = f"{c_col}{format_pct(ctx_pct)}{rst}"
 
-    if disp.get("showCompactHint", True) and ctx_pct >= 85.0:
+    if disp.get("showCompactHint", True) and high_compact_zone:
         ctx_num += f" {warn}(/compact){rst}"
 
     if disp.get("showContextBar", True):
@@ -746,7 +1054,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         show_pace_marker = bool(q_cfg.get("showPaceMarker", True))
         show_qbar = bool(disp.get("quotaBarEnabled", True))
 
-        buckets, show_prefix = select_quota_buckets(data.get("quota"), model_name, win_filter)
+        buckets, show_prefix = select_quota_buckets(data.get("quota"), model_name, win_filter, orch_info=orch_info)
         if not buckets:
             empty_ch = BAR_CHARS.get(bar_style, BAR_CHARS["block"])[1]
             if show_qbar:
@@ -773,13 +1081,26 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
 
                 pace_icon = ""
                 pace_bar_pct: float | None = None
+                eta_warn_seg = ""
                 if reset_sec is not None:
                     win_tot = window_total_seconds(key)
                     if win_tot and 0 < reset_sec <= win_tot:
-                        elapsed_frac = 1.0 - (reset_sec / win_tot)
+                        elapsed_sec = win_tot - reset_sec
+                        elapsed_frac = elapsed_sec / win_tot
                         used_frac = 1.0 - (rem_pct / 100.0)
+                        if show_pace and 0.0 < rem_pct < 50.0 and elapsed_sec >= max(300.0, win_tot * 0.05):
+                            used_pct = 100.0 - rem_pct
+                            burn_per_sec = used_pct / elapsed_sec
+                            if burn_per_sec > 0:
+                                eta_zero_sec = rem_pct / burn_per_sec
+                                if eta_zero_sec < reset_sec * 0.88:
+                                    eta_dur = fmt_duration(eta_zero_sec, compact=True)
+                                    eta_col = crit if (eta_zero_sec < 1800 or rem_pct <= 15.0) else warn
+                                    eta_txt = f"~{eta_dur}空" if lang in ("zh", "zh-tw") else f"~{eta_dur}→0%"
+                                    eta_warn_seg = f" {dim}·{rst} {eta_col}⚡{eta_txt}{rst}"
                         if show_pace and used_frac > 0.25 and (used_frac - elapsed_frac) > 0.18:
-                            pace_icon = f"{warn}⚡{rst}"
+                            if not (eta_warn_seg and show_reset and reset_sec > 0 and layout != "compact"):
+                                pace_icon = f"{warn}⚡{rst}"
                         if show_pace_marker and q_mode == "remaining":
                             ideal_rem_pct = (reset_sec / win_tot) * 100.0
                             if ideal_rem_pct > rem_pct + 8.0:
@@ -803,7 +1124,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                 if show_reset and reset_sec is not None and reset_sec > 0 and layout != "compact":
                     dur = fmt_duration(reset_sec, compact=not wide)
                     sp = " " if wide else ""
-                    seg += f" {dim}(↻{sp}{dur}){rst}"
+                    if eta_warn_seg:
+                        seg += f" {dim}(↻{sp}{dur}{rst}{eta_warn_seg}{dim}){rst}"
+                    else:
+                        seg += f" {dim}(↻{sp}{dur}){rst}"
                 quota_segs.append(seg)
 
     # --- Compact single-line layout ---
@@ -911,10 +1235,43 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             activity_parts.append(dot_sep.join(formatted_tools))
 
     if disp.get("showAgents", True):
-        subs = tx_info.get("subagents") or []
-        if subs and (show_tools_cfg is True or is_working):
-            sub_names = [s["role"] for s in subs[-2:]]
-            activity_parts.append(f"{acc}🤖 {', '.join(sub_names)}{rst}")
+        swarm_info = get_swarm_status(data, tx_path, hud_conv_id)
+        if swarm_info:
+            w_list = swarm_info.get("working") or []
+            wait_cnt = int(swarm_info.get("waiting") or 0)
+            idle_word = "待命" if lang in ("zh", "zh-tw") else "idle"
+            if w_list:
+                w_names = ", ".join(w_list[:2]) + (f" +{len(w_list) - 2}" if len(w_list) > 2 else "")
+                w_part = f"{ok}▸ {len(w_list)} ({w_names}){rst}"
+            else:
+                w_part = f"{dim}0 active{rst}"
+            wait_part = f" {dim}· {wait_cnt} {idle_word}{rst}" if wait_cnt > 0 else ""
+            activity_parts.append(f"{sec}🐝 Swarm{rst} {w_part}{wait_part}")
+
+        native_subs = data.get("subagents")
+        if isinstance(native_subs, list):
+            running_subs = [
+                s for s in native_subs if isinstance(s, dict) and str(s.get("status") or "").lower() == "running"
+            ]
+            done_subs = [
+                s for s in native_subs if isinstance(s, dict) and str(s.get("status") or "").lower() != "running"
+            ]
+            if running_subs:
+                names = ", ".join(str(s.get("role") or s.get("name") or "agent").strip() for s in running_subs[:2])
+                more = f" +{len(running_subs) - 2}" if len(running_subs) > 2 else ""
+                done_tag = f" {dim}· ✓{len(done_subs)}{rst}" if done_subs else ""
+                activity_parts.append(f"{acc}🤖 ▸ {names}{more}{rst}{done_tag}")
+            elif done_subs and (show_tools_cfg is True or is_working):
+                if len(done_subs) == 1:
+                    sub_lbl = str(done_subs[0].get("role") or done_subs[0].get("name") or "agent").strip()
+                    activity_parts.append(f"{dim}🤖 ✓ {sub_lbl}{rst}")
+                else:
+                    activity_parts.append(f"{dim}🤖 ✓{len(done_subs)}{rst}")
+        else:
+            subs = tx_info.get("subagents") or []
+            if subs and (show_tools_cfg is True or is_working):
+                sub_names = [s["role"] for s in subs[-2:]]
+                activity_parts.append(f"{acc}🤖 {', '.join(sub_names)}{rst}")
 
     if activity_parts:
         out_lines.append(sep.join(activity_parts))
