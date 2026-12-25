@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.9.3 (2026-12-25)
+
+### Silent Background `agy update`, 3-State Relaunch Badge (`↻`) & In-Pane `agy-reload` (`agy-r`)
+- **Silent Background `agy update` (`agy_hud/updater.py`, `agy_hud/config.py`)**: When `display.autoUpdateAgy` is enabled (default `true`) and Google's live manifest publishes a newer `agy` CLI binary, the detached background checker safely invokes official `agy update` (which preserves in-use binary inodes so open terminal windows are never killed or disrupted).
+- **3-State Memory vs Disk vs Cloud Version Badge (`agy_hud/updater.py`, `agy_hud/renderer.py`)**: Compares this window's running `agy` process version against the on-disk binary (`0.005ms` stat check) and cloud manifest — rendering soft cyan `v1.6.4↻1.6.5` (`↻agy v1.6.5` in `essential`/`compact`) once the new binary is already installed on disk and merely waiting for an opportune relaunch, distinct from amber `v1.6.4→1.6.5` / `↑agy v1.6.5` when download is still pending.
+- **Zero-Loss In-Pane Reloader `agy-reload` / `agy-r` (`agy_hud/reloader.py`, `bin/agy-reload`, `agy_hud/cli.py`)**: Throttled pane- and workspace-aware session recorder (`TMUX_PANE`, `ITERM_SESSION_ID`, `TERM_SESSION_ID`, `WEZTERM_PANE`, `KITTY_WINDOW_ID`, `cwd`) plus `agy-r` / `agy-reload` CLI (`os.execvp` with `--conversation <id>`) so exiting an old `agy` window with `Ctrl+D` and typing `agy-r` immediately resumes the exact same conversation in-place on the newly upgraded binary without closing tabs or losing split layouts.
+
+---
+
 ## v1.9.2 (2026-12-25)
 
 ### Antigravity CLI (`agy`) Version Display & Live Update Detection

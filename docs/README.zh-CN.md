@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.9.2-38bdf8?style=flat-square" alt="Version v1.9.2" />
+  <img src="https://img.shields.io/badge/version-v1.9.3-38bdf8?style=flat-square" alt="Version v1.9.3" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -56,7 +56,7 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74
 - **高精度亚像素进度条 (`smooth` & `braille`)**：默认支持 80 级精细刻度的 1/8 步进平滑块（`█▉▊▋▌▍▎▏`）与盲文点阵（`⣿⣷⣧⣇`），同时提供 `block`、`dot`、`line`、`shaded` 共 6 种样式。
 - **双周期额度 (`5h` + `7d`)、配速刻度与预计耗尽倒计时**：同屏常驻短期滚动窗口与周额度，高速消耗面临提前见底时自动显示预计耗尽倒计时（`⚡~1h15m空`）与进度条目标刻度（`│`）。
 - **原生 `agy v1.6+` 遥测、`/swarm` 蜂群与 MCP 工具美化**：优先采用零 I/O 的 `current_usage` 缓存命中率、原生运行中/已完成子智能体区分、原生 `/swarm` 成员状态（`🐝 Swarm`）、`⚠ 待确认` / `📥 +N` / `vim.mode` 提醒、`agy-fast` & MCP 工具短名（`FastSearch`、`FastEdit`、`srv:tool`）以及 Git Worktree (`⎇`) / `REBASE` / 大仓库超时降级保护。
-- **两段式上下文预警、`agy` CLI 与 HUD 双版本检测 & 缓存自动回收**：突破 `200k`（`exceeds_200k_tokens`）先行黄色预警，高水位给出 `(/compact)` 提示；支持在状态栏和 `agy-hud doctor` 展示本机 `agy` CLI 版本并每 6 小时后台检测官方最新 CLI 清单（发现新版显示 `v1.6.4→1.6.5` / `↑agy v1.6.5`）；当 GitHub 发布新版本且本地工作区干净时，后台每日静默 `git pull --ff-only` 自动更新（`display.autoUpdate: true`）并自动回收过期孤儿缓存（同时支持 `agy-hud clean`）。
+- **两段式上下文预警、`agy` CLI 静默预升级、原分屏秒重载 (`agy-r`) & 缓存自动回收**：突破 `200k`（`exceeds_200k_tokens`）先行黄色预警，高水位给出 `(/compact)` 提示；每 6 小时后台静默运行官方 `agy update` 预装新版（不影响已打开的任何老窗口），状态栏精准区分待下载（`v1.6.4→1.6.5`）与已装好待重载（`v1.6.4↻1.6.5` / `↻agy v1.6.5`），老窗口空闲时 `Ctrl+D` 后敲 `agy-r`（`agy-reload`）1 秒原地无损接回当前对话；同时支持 AGY-Hud 静默自动更新（`display.autoUpdate: true`）与每日孤儿缓存自动回收。
 - **8 套主题、4 种分隔符与 7 国语言标签**：内置 `default`、`catppuccin`、`tokyo-night`、`dracula`、`rose-pine`、`nord`、`gruvbox`、`solarized` 主题，原生支持 `en` / `zh` / `zh-tw` / `ja` / `ko` / `es` / `ru` 七种语言标签对齐。
 - **交互式 TUI 面板、诊断自检与跨机同步**：内置 `agy-hud config` 实时彩色预览面板、`agy-hud doctor` 性能自检，以及 `agy-hud export` / `import` 多设备配置同步。
 - **可选多后端派单引擎 (`agy-worker`，默认关闭按需开启)**：全新安装默认关闭（`enabled: false`、`autoNudge: false`、`showDevin: false`），让 AGY-Hud 开箱即纯净无干扰；需要把批量后端 CRUD/单测卸载给本机 Devin / Codex / Claude CLI 时，随时说一句“**开启 worker**” / `agy-worker session set auto` 单会话开启，或执行 `agy-worker config set enabled true` 全局启用。

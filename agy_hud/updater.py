@@ -117,6 +117,50 @@ def fetch_latest_agy_version(timeout: float = 3.0) -> str:
     return ""
 
 
+def locate_agy_binary() -> Optional[str]:
+    """Locate the local Antigravity CLI (`agy`) executable."""
+    fallback = os.path.expanduser("~/.local/bin/agy")
+    return shutil.which("agy") or (fallback if os.path.isfile(fallback) else None)
+
+
+def read_disk_agy_version(agy_bin: Optional[str] = None, timeout: float = 4.0) -> Tuple[str, int, int]:
+    """Read the installed `agy` binary's version and (size, mtime_ns). Call only outside hot render path."""
+    b = agy_bin or locate_agy_binary()
+    if not b or not os.path.isfile(b):
+        return "", 0, 0
+    try:
+        st = os.stat(b)
+        sz, mt = st.st_size, st.st_mtime_ns
+    except OSError:
+        return "", 0, 0
+    try:
+        proc = subprocess.run([b, "--version"], capture_output=True, text=True, timeout=timeout)
+        out = (proc.stdout or proc.stderr or "").strip()
+        m = re.search(r"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)", out)
+        ver = m.group(1) if m else out.lstrip("vV")
+        return ver, sz, mt
+    except Exception:
+        return "", sz, mt
+
+
+def try_auto_update_agy_cli(agy_bin: Optional[str] = None, timeout: float = 120.0) -> bool:
+    """Silently run official `agy update` in background (safe while existing windows stay open)."""
+    b = agy_bin or locate_agy_binary()
+    if not b or not os.path.isfile(b):
+        return False
+    try:
+        proc = subprocess.run(
+            [b, "update"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
 def try_auto_update_repo(repo_root: str, timeout: float = 12.0) -> bool:
     """Silently fast-forward a clean git checkout of AGY-Hud. Never touches dirty working trees."""
     if not repo_root or not os.path.isdir(os.path.join(repo_root, ".git")):
@@ -173,19 +217,38 @@ def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
     if not latest:
         latest = str(prev.get("latest") or "")
 
+    agy_bin = locate_agy_binary()
+    disk_ver, disk_sz, disk_mtime = read_disk_agy_version(agy_bin)
+    if not disk_ver:
+        disk_ver = str(prev.get("agy_disk_version") or "")
+        if not disk_sz:
+            disk_sz = int(prev.get("agy_disk_size") or 0)
+        if not disk_mtime:
+            disk_mtime = int(prev.get("agy_disk_mtime_ns") or 0)
+
     agy_latest = fetch_latest_agy_version(timeout=timeout) or str(prev.get("agy_latest") or "")
 
     auto_updated_to = ""
+    agy_auto_updated_to = ""
     try:
         from . import __version__
         from .config import load_config
 
         cfg = load_config()
-        auto_upd = bool((cfg.get("display") or {}).get("autoUpdate", True))
+        disp_cfg = cfg.get("display") or {}
+        auto_upd = bool(disp_cfg.get("autoUpdate", True))
         if auto_upd and latest and is_newer_version(latest, __version__):
             repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
             if try_auto_update_repo(repo_root):
                 auto_updated_to = latest
+
+        auto_upd_agy = bool(disp_cfg.get("autoUpdateAgy", True))
+        if auto_upd_agy and agy_bin and agy_latest and disk_ver and is_newer_version(agy_latest, disk_ver):
+            if try_auto_update_agy_cli(agy_bin):
+                new_dv, new_sz, new_mt = read_disk_agy_version(agy_bin)
+                if new_dv:
+                    disk_ver, disk_sz, disk_mtime = new_dv, new_sz, new_mt
+                    agy_auto_updated_to = new_dv
     except Exception:
         pass
 
@@ -194,9 +257,14 @@ def refresh_update_cache(cache_dir: str, timeout: float = 3.0) -> Optional[str]:
         "latest": latest,
         "agy_checked_at": now,
         "agy_latest": agy_latest,
+        "agy_disk_version": disk_ver,
+        "agy_disk_size": disk_sz,
+        "agy_disk_mtime_ns": disk_mtime,
     }
     if auto_updated_to:
         payload["auto_updated_to"] = auto_updated_to
+    if agy_auto_updated_to:
+        payload["agy_auto_updated_to"] = agy_auto_updated_to
     _write_cache_dict(cache_dir, payload)
 
     # Piggyback daily orphan cache GC in this detached background subprocess (0ms on render path)
@@ -253,6 +321,57 @@ def check_for_update_cached(
     return None
 
 
+def get_agy_version_status_cached(
+    cache_dir: str,
+    current_agy_version: str,
+    enabled: bool = True,
+    allow_spawn: bool = True,
+    agy_bin_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return 3-state agy version status (`newer`, `disk_ready`) in <0.02ms without blocking."""
+    empty: Dict[str, Any] = {"newer": None, "disk_ready": False}
+    cur_ver = (current_agy_version or "").strip().lstrip("vV")
+    if not enabled or not cur_ver:
+        return empty
+    now = time.time()
+    data = _read_cache_dict(cache_dir)
+    agy_checked_at = float(data.get("agy_checked_at") or 0.0)
+    agy_latest = str(data.get("agy_latest") or "").strip().lstrip("vV")
+    disk_ver = str(data.get("agy_disk_version") or "").strip().lstrip("vV")
+    disk_sz = int(data.get("agy_disk_size") or 0)
+    disk_mt = int(data.get("agy_disk_mtime_ns") or 0)
+
+    # Detect out-of-band binary upgrades on disk via 0.005ms stat() check
+    binary_changed = False
+    b = agy_bin_override if agy_bin_override is not None else locate_agy_binary()
+    if b and os.path.isfile(b) and disk_mt > 0:
+        try:
+            st = os.stat(b)
+            if st.st_size != disk_sz or st.st_mtime_ns != disk_mt:
+                last_stat_spawn = float(data.get("agy_stat_spawn_at") or 0.0)
+                if (now - last_stat_spawn) >= 60.0:
+                    binary_changed = True
+        except OSError:
+            pass
+
+    if allow_spawn and ((now - agy_checked_at) >= AGY_CHECK_INTERVAL_SECONDS or binary_changed):
+        data["agy_checked_at"] = now
+        if binary_changed:
+            data["agy_stat_spawn_at"] = now
+        data["agy_latest"] = agy_latest
+        _write_cache_dict(cache_dir, data)
+        _spawn_background_refresh(cache_dir)
+
+    disk_is_newer = bool(disk_ver and is_newer_version(disk_ver, cur_ver))
+    cloud_is_newer = bool(agy_latest and is_newer_version(agy_latest, cur_ver))
+
+    if disk_is_newer and (not cloud_is_newer or not is_newer_version(agy_latest, disk_ver)):
+        return {"newer": disk_ver, "disk_ready": True}
+    if cloud_is_newer:
+        return {"newer": agy_latest, "disk_ready": False}
+    return empty
+
+
 def check_for_agy_update_cached(
     cache_dir: str,
     current_agy_version: str,
@@ -260,23 +379,12 @@ def check_for_agy_update_cached(
     allow_spawn: bool = True,
 ) -> Optional[str]:
     """Return latest Antigravity CLI (`agy`) version if newer than current_agy_version. Never blocks."""
-    cur_ver = (current_agy_version or "").strip().lstrip("vV")
-    if not enabled or not cur_ver:
-        return None
-    now = time.time()
-    data = _read_cache_dict(cache_dir)
-    agy_checked_at = float(data.get("agy_checked_at") or 0.0)
-    agy_latest = str(data.get("agy_latest") or "").strip().lstrip("vV")
-
-    if allow_spawn and (now - agy_checked_at) >= AGY_CHECK_INTERVAL_SECONDS:
-        data["agy_checked_at"] = now
-        data["agy_latest"] = agy_latest
-        _write_cache_dict(cache_dir, data)
-        _spawn_background_refresh(cache_dir)
-
-    if agy_latest and is_newer_version(agy_latest, cur_ver):
-        return agy_latest
-    return None
+    return get_agy_version_status_cached(
+        cache_dir,
+        current_agy_version,
+        enabled=enabled,
+        allow_spawn=allow_spawn,
+    ).get("newer")
 
 
 if __name__ == "__main__":

@@ -84,6 +84,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "checkUpdates": True,       # Daily non-blocking GitHub release check
         "checkAgyUpdates": True,    # Check official Antigravity CLI manifest every 6h for newer agy versions
         "autoUpdate": True,         # Silently git pull --ff-only in background when clean & newer release exists
+        "autoUpdateAgy": True,      # Silently run 'agy update' in background when a newer agy CLI version exists
         "showTasks": True,
         "showTurns": False,
         "showDuration": False,
@@ -460,7 +461,11 @@ def prune_hud_cache(
     except OSError:
         pass
 
-    for sub, key in (("agy-session-modes", "session_modes"), ("agy-workers-stats", "worker_stats")):
+    for sub, key in (
+        ("agy-session-modes", "session_modes"),
+        ("agy-workers-stats", "worker_stats"),
+        ("agy-reload", "hud_caches"),
+    ):
         sdir = os.path.join(cdir, sub)
         if not os.path.isdir(sdir):
             continue

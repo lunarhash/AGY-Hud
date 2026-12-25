@@ -36,6 +36,8 @@ from .updater import (
     clear_update_cache,
     fetch_latest_agy_version,
     is_newer_version,
+    locate_agy_binary,
+    read_disk_agy_version,
 )
 
 SAMPLE_STATE: Dict[str, Any] = {
@@ -196,20 +198,29 @@ def cmd_doctor() -> int:
     print(f"  {ok_mark} Python runtime: {py_ver} ({sys.executable})")
 
     # 1b. Antigravity CLI (agy) version & live manifest check
-    agy_bin, agy_ver = detect_installed_agy_version()
+    agy_bin = locate_agy_binary()
+    agy_ver, agy_sz, agy_mt = read_disk_agy_version(agy_bin)
     if agy_bin and agy_ver:
         ucache = _read_cache_dict(CACHE_DIR)
         agy_latest = str(ucache.get("agy_latest") or "").strip().lstrip("vV")
         agy_ts = float(ucache.get("agy_checked_at") or 0.0)
+        changed_cache = False
+        if ucache.get("agy_disk_version") != agy_ver or ucache.get("agy_disk_mtime_ns") != agy_mt:
+            ucache["agy_disk_version"] = agy_ver
+            ucache["agy_disk_size"] = agy_sz
+            ucache["agy_disk_mtime_ns"] = agy_mt
+            changed_cache = True
         if not agy_latest or (time.time() - agy_ts) >= 21600.0:
             fetched = fetch_latest_agy_version(timeout=2.5)
             if fetched:
                 agy_latest = fetched
                 ucache["agy_checked_at"] = time.time()
                 ucache["agy_latest"] = agy_latest
-                _write_cache_dict(CACHE_DIR, ucache)
+                changed_cache = True
+        if changed_cache:
+            _write_cache_dict(CACHE_DIR, ucache)
         if agy_latest and is_newer_version(agy_latest, agy_ver):
-            print(f"  {warn_mark} Antigravity CLI (agy): v{agy_ver} → v{agy_latest} available (run 'agy update') [{agy_bin}]")
+            print(f"  {warn_mark} Antigravity CLI (agy): v{agy_ver} → v{agy_latest} available (run 'agy update' or 'agy-r -u') [{agy_bin}]")
         elif agy_latest:
             print(f"  {ok_mark} Antigravity CLI (agy): v{agy_ver} (up to date, latest=v{agy_latest}) [{agy_bin}]")
         else:
@@ -268,6 +279,11 @@ def cmd_doctor() -> int:
         print(f"  {ok_mark} 'agy-hud' found on PATH: {which_bin}")
     else:
         print(f"  {warn_mark} 'agy-hud' not on current shell PATH (check ~/.local/bin)")
+    which_reload = shutil.which("agy-reload")
+    if which_reload:
+        print(f"  {ok_mark} 'agy-reload' (alias 'agy-r') found on PATH: {which_reload}")
+    else:
+        print(f"  {warn_mark} 'agy-reload' not on current shell PATH (run 'agy-hud install')")
     which_worker = shutil.which("agy-worker")
     if which_worker:
         print(f"  {ok_mark} 'agy-worker' found on PATH: {which_worker}")
@@ -437,10 +453,15 @@ def cmd_install() -> int:
     os.makedirs(local_bin_dir, exist_ok=True)
     symlink_target = os.path.join(local_bin_dir, "agy-hud")
     worker_bin_src = os.path.join(repo_root, "bin", "agy-worker")
+    reload_bin_src = os.path.join(repo_root, "bin", "agy-reload")
     if os.path.isfile(worker_bin_src):
         os.chmod(worker_bin_src, 0o755)
+    if os.path.isfile(reload_bin_src):
+        os.chmod(reload_bin_src, 0o755)
     for link_name, src_path in (
         ("agy-hud", bin_path),
+        ("agy-reload", reload_bin_src),
+        ("agy-r", reload_bin_src),
         ("agy-worker", worker_bin_src),
         ("devin-worker", worker_bin_src),
     ):
@@ -459,11 +480,11 @@ def cmd_install() -> int:
         except Exception:
             pass
 
-    print(f"\033[32m✓ AGY-Hud v{__version__} (HUD + Worker Delegation) installed successfully!\033[0m")
+    print(f"\033[32m✓ AGY-Hud v{__version__} (HUD + Reload + Opt-In Worker) installed successfully!\033[0m")
     print(f"  • StatusLine wired in: {AGY_SETTINGS_PATH}")
     print(f"  • Unified plugin:      {plugin_link}")
     print(f"  • HUD Config file:     {CONFIG_PATH}")
-    print(f"  • CLI executables:     {symlink_target}, agy-worker (alias: devin-worker)")
+    print(f"  • CLI executables:     {symlink_target}, agy-reload (alias: agy-r), agy-worker (alias: devin-worker)")
     print()
     cmd_preview(show_all=False)
     print("\nTip: Run \033[36magy-hud config\033[0m for HUD settings, or \033[36magy-worker config show\033[0m for worker settings.")
@@ -488,6 +509,8 @@ def cmd_uninstall() -> int:
         os.path.expanduser("~/.gemini/config/plugins/agy-hud"),
         os.path.expanduser("~/.gemini/config/skills/agy-hud"),
         os.path.expanduser("~/.local/bin/agy-hud"),
+        os.path.expanduser("~/.local/bin/agy-reload"),
+        os.path.expanduser("~/.local/bin/agy-r"),
         os.path.expanduser("~/.local/bin/agy-worker"),
         os.path.expanduser("~/.local/bin/devin-worker"),
     ):
@@ -566,6 +589,7 @@ MENU_ITEMS: List[Tuple[str, str, List[Any]]] = [
     ("Auto Update 自动静默更新", "display.autoUpdate", [True, False]),
     ("Show AGY Version 显示agy版本号", "display.showVersion", [True, False]),
     ("Check AGY Updates 检测agy新版提醒", "display.checkAgyUpdates", [True, False]),
+    ("Auto Update AGY 自动静默升级agy", "display.autoUpdateAgy", [True, False]),
     ("Show Tools 工具调用统计", "display.showTools", ["working", True, False]),
     ("Show Tool Targets 显示操作目标文件", "display.showToolTargets", [True, False]),
     ("Show Subagents 子智能体状态", "display.showAgents", [True, False]),

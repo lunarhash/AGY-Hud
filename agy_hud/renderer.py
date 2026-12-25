@@ -18,8 +18,9 @@ from .devin_info import (
     get_session_worker_savings,
 )
 from .git_info import get_git_status
+from .reloader import record_active_session
 from .transcript import get_swarm_status, parse_transcript, resolve_transcript_path
-from .updater import check_for_agy_update_cached, check_for_update_cached
+from .updater import check_for_update_cached, get_agy_version_status_cached
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m|\x1b\]8;;.*?(?:\x07|\x1b\\)")
 
@@ -849,15 +850,20 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     line1_parts: List[str] = []
 
     raw_agy_ver = str(data.get("version") or "").strip().lstrip("vV")
-    newer_agy = (
-        check_for_agy_update_cached(
+    if hud_conv_id:
+        record_active_session(CACHE_DIR, hud_conv_id, hud_cwd, version=raw_agy_ver)
+
+    agy_vstat = (
+        get_agy_version_status_cached(
             CACHE_DIR,
             raw_agy_ver,
             enabled=bool(disp.get("checkAgyUpdates", True)),
         )
         if raw_agy_ver
-        else None
+        else {"newer": None, "disk_ready": False}
     )
+    newer_agy = agy_vstat.get("newer")
+    agy_disk_ready = bool(agy_vstat.get("disk_ready"))
 
     model_part_idx: Optional[int] = None
     model_no_tier: Optional[str] = None
@@ -872,7 +878,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         ver_str = ""
         ver_keep_narrow = ""
         if disp.get("showVersion", False) and raw_agy_ver:
-            if newer_agy:
+            if newer_agy and agy_disk_ready:
+                ver_str = f" {acc}v{raw_agy_ver}↻{newer_agy}{rst}"
+                ver_keep_narrow = ver_str
+            elif newer_agy:
                 ver_str = f" {warn}v{raw_agy_ver}→{newer_agy}{rst}"
                 ver_keep_narrow = ver_str
             else:
@@ -1053,7 +1062,10 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             line1_parts.append(f"{ok}● {agent_state}{rst}")
 
     if newer_agy and not disp.get("showVersion", False):
-        line1_parts.append(f"{warn}↑agy v{newer_agy}{rst}")
+        if agy_disk_ready:
+            line1_parts.append(f"{acc}↻agy v{newer_agy}{rst}")
+        else:
+            line1_parts.append(f"{warn}↑agy v{newer_agy}{rst}")
 
     if disp.get("checkUpdates", True):
         newer = check_for_update_cached(CACHE_DIR, __version__, enabled=True)

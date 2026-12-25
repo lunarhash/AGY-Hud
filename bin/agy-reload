@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Executable entry point for `agy-reload` (alias `agy-r`)."""
+
+import os
+import sys
+
+REAL_FILE = os.path.realpath(__file__)
+PKG_ROOT = os.path.dirname(os.path.dirname(REAL_FILE))
+if PKG_ROOT not in sys.path:
+    sys.path.insert(0, PKG_ROOT)
+
+from agy_hud.reloader import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

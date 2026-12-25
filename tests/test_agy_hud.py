@@ -44,7 +44,7 @@ class TestAGYHud(unittest.TestCase):
             os.environ["ANTIGRAVITY_CONVERSATION_ID"] = self._orig_conv_env
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.9.2")
+        self.assertEqual(__version__, "1.9.3")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -933,14 +933,79 @@ class TestAGYHud(unittest.TestCase):
                 self.assertIn("v1.6.4→1.6.5", out_full_old)
                 self.assertNotIn("↑agy v1.6.5", out_full_old)
 
-                # 3. Up-to-date agy (1.6.5): full shows clean v1.6.5, essential stays clean
+                # 3. Disk already upgraded to 1.6.5 while this old window still runs 1.6.4 -> cyan ↻ relaunch badge
+                with open(os.path.join(tmp, "update-check.json"), "w", encoding="utf-8") as fh:
+                    json.dump(
+                        {
+                            "checked_at": now,
+                            "latest": "1.9.3",
+                            "agy_checked_at": now,
+                            "agy_latest": "1.6.5",
+                            "agy_disk_version": "1.6.5",
+                        },
+                        fh,
+                    )
+                state["version"] = "1.6.4"
+                out_full_ready = strip_ansi(render_hud(state, cfg_full))
+                self.assertIn("v1.6.4↻1.6.5", out_full_ready)
+                out_ess_ready = strip_ansi(render_hud(state, cfg_ess))
+                self.assertIn("↻agy v1.6.5", out_ess_ready)
+
+                # 4. Up-to-date agy (1.6.5): full shows clean v1.6.5, essential stays clean
                 state["version"] = "1.6.5"
                 out_full_ok = strip_ansi(render_hud(state, cfg_full))
                 self.assertIn("v1.6.5", out_full_ok)
                 self.assertNotIn("→", out_full_ok)
+                self.assertNotIn("↻1.6.5", out_full_ok)
                 self.assertNotIn("↑agy", strip_ansi(render_hud(state, cfg_ess)))
+                self.assertNotIn("↻agy", strip_ansi(render_hud(state, cfg_ess)))
             finally:
                 renderer_mod.CACHE_DIR = old_cache
+
+    def test_in_pane_session_reloader_and_dry_run(self) -> None:
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        import agy_hud.reloader as reloader_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_dir = os.path.join(tmp, "cache")
+            proj_dir = os.path.join(tmp, "repo")
+            sub_dir = os.path.join(proj_dir, "src", "components")
+            os.makedirs(sub_dir, exist_ok=True)
+
+            # Two distinct panes in the SAME directory each preserve their own conversation_id
+            reloader_mod.record_active_session(
+                cache_dir, "conv-pane-1111", proj_dir, version="1.6.4", env={"TERM_SESSION_ID": "pane-A"}
+            )
+            reloader_mod.record_active_session(
+                cache_dir, "conv-pane-2222", proj_dir, version="1.6.4", env={"TERM_SESSION_ID": "pane-B"}
+            )
+
+            res_a = reloader_mod.resolve_reload_session(cache_dir, cwd=proj_dir, env={"TERM_SESSION_ID": "pane-A"})
+            res_b = reloader_mod.resolve_reload_session(cache_dir, cwd=proj_dir, env={"TERM_SESSION_ID": "pane-B"})
+            res_sub = reloader_mod.resolve_reload_session(cache_dir, cwd=sub_dir, env={})
+            self.assertEqual((res_a or {}).get("conversation_id"), "conv-pane-1111")
+            self.assertEqual((res_b or {}).get("conversation_id"), "conv-pane-2222")
+            self.assertEqual((res_sub or {}).get("conversation_id"), "conv-pane-2222")
+
+            # Verify --dry-run JSON output without executing agy
+            old_cache = reloader_mod.CACHE_DIR
+            reloader_mod.CACHE_DIR = cache_dir
+            buf = io.StringIO()
+            try:
+                with mock.patch.object(reloader_mod, "locate_agy_binary", return_value="/usr/local/bin/agy"), mock.patch.object(
+                    reloader_mod, "read_disk_agy_version", return_value=("1.6.5", 100, 200)
+                ), mock.patch.object(os, "getcwd", return_value=proj_dir), mock.patch.dict(
+                    os.environ, {"TERM_SESSION_ID": "pane-A"}, clear=False
+                ), redirect_stdout(buf):
+                    rc = reloader_mod.main(["--dry-run", "--no-update"])
+            finally:
+                reloader_mod.CACHE_DIR = old_cache
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(parsed["conversation_id"], "conv-pane-1111")
+            self.assertEqual(parsed["command"], ["/usr/local/bin/agy", "--conversation", "conv-pane-1111"])
 
 
 if __name__ == "__main__":

@@ -22,6 +22,8 @@ Use `~/.local/bin/agy-hud` (or `agy-hud` if on `PATH`):
 
 - **Run diagnostics & render latency benchmark**:
   `~/.local/bin/agy-hud doctor`
+- **Zero-loss in-pane reload onto newly upgraded `agy` CLI** (after `Ctrl+D` in an old window):
+  `~/.local/bin/agy-r` (or `agy-reload`; pass `-u` to force `agy update` first, `--dry-run` to inspect)
 - **Clean expired transcript/git/session-mode cache files**:
   `~/.local/bin/agy-hud clean --days 14` (or `--all`)
 - **Preview current config, all presets, themes, or bar styles**:
