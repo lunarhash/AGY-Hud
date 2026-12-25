@@ -37,7 +37,7 @@ Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h1
 
 ### `full`（全量遥测预设：含 Orchestrator 双模型分流、Token 明细、对话轮数、耗时、缓存命中率、操作目标、`/swarm` 与子智能体）
 ```text
-[Orch · Carbon·high → ▸Neon·high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
+[Orch · Carbon·high → ▸Neon·high] Ultra v1.6.4 │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
 Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74%) │ ⏱ 18m │ cache 86%
 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
 ▸ FastEdit renderer.py +1 │ ✓ Read ×14 · ✓ FastSearch ×8 │ 🐝 Swarm ▸ 2 (api, ui) · 1 待命
@@ -125,8 +125,17 @@ agy-hud set barStyle smooth
 # 切换界面语言标签: en | zh | zh-tw | ja | ko | es | ru
 agy-hud set language zh
 
-# 环境自检与渲染耗时基准测试
+# 切换 Orchestrator 显示样式: both (默认双端) | active (仅活跃端) | mini (超窄紧凑)
+agy-hud set display.orchestratorStyle both
+
+# 环境自检、渲染耗时基准测试与 agy CLI 版本检测
 agy-hud doctor
+
+# 清理超过 N 天的孤儿会话/转录缓存
+agy-hud clean --days 14
+
+# 后台预升级 agy CLI 后的原分屏无损秒重载（在 agy 内 Ctrl+D 后执行）
+agy-r          # agy-reload 短别名
 
 # 导出 / 导入配置与一键更新
 agy-hud export my-hud.json
@@ -135,16 +144,17 @@ agy-hud update
 ```
 
 ### 3. 在 `agy` 内直接对话配置
-安装后会自动注册一体化插件的 `/agy-hud` 与 `/agy-worker` 技能，你可以直接在 `agy` 中说：
+安装后会自动注册 `/agy-hud` 技能（及按需开启的 `/agy-worker` 技能），你可以直接在 `agy` 中说：
 - *“用 `/agy-hud` 把状态栏切成 dracula 主题、平滑进度条”*
-- *“把 AGY-Hud 切换成 full 模式并改成中文显示”*
-- *“这个会话你全权做”* / *“切回默认”* / *“这个会话只用 codex”*
+- *“把 AGY-Hud 切换成 full 模式、改成中文显示并显示 agy 版本号”*
+- *“跑一下 `agy-hud doctor` 检查 HUD 和 agy CLI 版本状态”*
+- *（可选，需要派单时）* *“开启 worker”* / *“/agy-worker on”*
 
 ---
 
-## 内置 AGY-Worker 多后端派单与省流引擎
+## 可选：AGY-Worker 多后端派单与省流引擎（默认关闭 · 按需开启）
 
-AGY-Hud 内置了 `agy-worker`（别名 `devin-worker`），让你在保持**架构、前端 UI/UX、核心逻辑与最终 Diff 审查全部由顶配主模型操刀**的同时，把大批量机械流水线活（批量 CRUD、单测、迁移脚本、大规模重构、批量修报错）自动卸载给本机 **Devin（免费 `swe-2-1-max` / `xhigh`）**、**Codex** 或 **Claude Code** CLI。
+AGY-Hud 附带了**可选**的 `agy-worker`（别名 `devin-worker`，新安装**默认关闭**），让你在需要时把**架构、前端 UI/UX、核心逻辑与最终 Diff 审查全部留在顶配主模型**，同时把大批量机械流水线活（批量 CRUD、单测、迁移脚本、大规模重构、批量修报错）按需卸载给本机 **Devin（免费 `swe-2-1-max` / `xhigh`）**、**Codex** 或 **Claude Code** CLI。
 
 ### 完整工作派发流程
 
@@ -205,11 +215,11 @@ AGY-Hud 内置了 `agy-worker`（别名 `devin-worker`），让你在保持**架
   3. **零成本一键回滚**：派单前自动做无感 `git stash create` 快照，任何时候不满意直接 `agy-worker undo` 一键恢复。
 - **什么时候建议开 `🔒 Solo`（`这个会话你全权做`）**：涉及**资金/支付核心结算、高风险并发锁、安全鉴权核心**，或体量很小的精品自研核心模块，希望每一行代码保持 100% 单一顶配作者手笔时，随口一句切当前会话 `🔒 Solo` 即可（不影响其他会话默认省流）。
 
-### 自动触发说明（新会话 vs 已有会话）
+### 按需启用说明（默认关闭）
 
-- **后续新开会话**：**完全不需要在 Prompt 里提醒。** 安装启用 `agy-hud` 插件后，每个新开的 `agy` 会话都会自动加载 `rules/AGENTS.md` 与 `/agy-worker` 技能：小改、架构、所有前端 UI 默认主模型亲写；大批量 CRUD、单测、重构、迁移、批量修错自动走 `agy-worker`。
-- **已经开着的旧会话**：命令行本体更新（`bin/agy-worker`、状态栏、监控页、前端硬拦截等）会立刻生效；而新版 `rules/AGENTS.md` 会在**重开客户端或 `agy -c` 续接该会话**时自动加载。
-- **只需要在三种情况下主动说一声**：想临时切当前会话模式（如 `“这个会话你全权做”`、`“重度省流”`、`“这个会话只用 codex”`），或遇到 80～150 行这类“可派可不派”的纯后端任务想手动指定给 Worker。
+- **全新安装默认状态**：`agy-worker` 默认处于**关闭状态**（`enabled: false`、`autoNudge: false`、`display.showDevin: false`、`display.showSavings: false`），确保 AGY-Hud 开箱即纯净无打扰，不会擅自派单，也不额外占用状态栏空间。
+- **仅在当前会话临时开启**：直接在对话里说 *“开启 worker”* / *“/agy-worker on”*（或执行 `agy-worker session set auto` / `agy-worker session set heavy`）。该设置按 `conversation_id` 独立隔离、`/compact` 不丢失；随时说 *“全权做”* / *“/agy-worker off”* 即可切回 `🔒 Solo`。
+- **全局长期开启**：执行 `agy-worker config set enabled true`（如需在状态栏常驻显示 Worker 进度与省流统计，再执行 `agy-hud set display.showDevin true`）；随时可执行 `agy-worker config set enabled false` 关闭。
 
 ### 常用 `agy-worker` 命令速查
 

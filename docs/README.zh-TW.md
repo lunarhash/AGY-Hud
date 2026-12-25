@@ -1,7 +1,7 @@
 # AGY-Hud
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-v1.1.1-38bdf8?style=flat-square" alt="Version v1.1.1" />
+  <img src="https://img.shields.io/badge/version-v1.9.3-38bdf8?style=flat-square" alt="Version v1.9.3" />
   <img src="https://img.shields.io/badge/python-3.8%2B-22c55e?style=flat-square" alt="Python 3.8+" />
   <img src="https://img.shields.io/badge/dependencies-zero-a855f7?style=flat-square" alt="Zero Dependencies" />
   <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" alt="MIT License" />
@@ -35,11 +35,12 @@
 Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h15m) │ 7d ███████▏ 88.5% (↻5d22h)
 ```
 
-### `full`（全量遙測版面：含 Token 明細、對話輪數、耗時、快取命中率、操作目標與子代理）
+### `full`（全量遙測版面：含 Orchestrator 雙模型分流、Token 明細、對話輪數、耗時、快取命中率、操作目標、`/swarm` 與子代理）
 ```text
-[Gemini 4 Carbon · high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ 💬 8 │ ⏱ 18m │ cache 86% │ ● working
-Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
-▸ Edit renderer.py │ ✓ Write ×20 · ✓ Bash ×19 · ✓ Read ×14 │ 🤖 Image Generator
+[Orch · Carbon·high → ▸Neon·high] Ultra v1.6.4 │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
+Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74%) │ ⏱ 18m │ cache 86%
+5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
+▸ FastEdit renderer.py +1 │ ✓ Read ×14 · ✓ FastSearch ×8 │ 🐝 Swarm ▸ 2 (api, ui) · 1 idle
 ```
 
 ### `compact`（單行精簡版面）
@@ -51,13 +52,14 @@ Context █▍░░░░░░░░ 14.2% (149k/1M) │ 5h ██████
 
 ## 核心特色
 
+- **Orchestrator 雙模型拓撲與分階段遙測**：直接讀取 `settings.json` 中的 Planner / Executor 與 Effort 等級，即時高亮目前活躍端（`[Orch · Carbon·high → ▸Neon·high]`，支援 `display.orchestratorStyle` 切換），精準對應 Gemini / `3p` 額度池，並統計分階段步數與 Executor 分流比例（`💬 8 (P:3·E:7 E:74%)`）。
 - **高精細次像素進度條 (`smooth` & `braille`)**：預設採用 80 階精細刻度的 1/8 步進平滑方塊（`█▉▊▋▌▍▎▏`）與點字進度條（`⣿⣷⣧⣇`），共內建 6 種進度條樣式。
-- **雙週期額度同螢幕常駐 (`5h` + `7d` 週額度) 與配速刻度**：同時顯示 5 小時滾動額度與 7 天週額度上限，附帶重置倒數計時（`↻`）、超速消耗預警（`⚡`）及進度條內嵌目標配速刻度（`│`）。
-- **智慧模型池切換**：使用 Gemini 模型時顯示 `gemini-5h` / `gemini-weekly`；切換至 Claude / GPT 等第三方模型時自動切換為 `3p 5h` / `3p 7d` 額度池。
-- **即時目標檔案追蹤與增量快取（熱渲染僅 `0.10ms`）**：針對 `transcript.jsonl` 與 Git 狀態提供增量快取，即時顯示正在編輯的檔案或指令（`▸ Edit renderer.py`）、工具呼叫次數統計（`✓ Write ×20`）、子代理（`🤖 Image Generator`）、對話輪數（`💬 8`）與快取命中率。
-- **上下文滿載自動提示 (`/compact`)**：當上下文佔用達 `≥85%` 時，自動顯示 `(/compact)` 壓縮提示。
+- **雙週期額度 (`5h` + `7d` 週額度)、配速刻度與預計耗盡倒數**：同時顯示 5 小時滾動額度與 7 天週額度上限，附帶重置倒數（`↻`）、超速消耗預警（`⚡`）、預計耗盡時間（`⚡~1h15m→0%`）與條內配速目標刻度（`│`）。
+- **原生 `agy v1.6+` 遙測、`/swarm` 蜂群與 MCP 工具美化**：採用零 I/O 的 `current_usage` 快取命中率、原生運行中／已完成子代理、原生 `/swarm` 狀態徽章（`🐝 Swarm`）、`⚠ Approve` / `📥 +N` / `vim.mode` 提示、`agy-fast` 與 MCP 短名稱（`FastSearch`、`FastEdit`、`srv:tool`），並內建 Git Worktree (`⎇`) / `REBASE` 與大型儲存庫逾時降級保護。
+- **兩段式上下文預警、`agy` CLI 與 HUD 靜默自動更新、原分屏秒重載 (`agy-r`) 與快取回收**：達 `≥200k` 先行黃色預警並於高水位提示 `(/compact)`；每 6 小時背景靜默預裝新版 `agy` CLI（不影響已開啟視窗），狀態列區分 `v1.6.4→1.6.5` 與已就緒待重載的 `v1.6.4↻1.6.5`，閒置時 `Ctrl+D` 後執行 `agy-r`（`agy-reload`）即可原地無損接回對話；同時支援 AGY-Hud 靜默自動更新與 `agy-hud clean` 快取清理。
 - **8 套配色主題、4 種分隔符與 7 國語言標籤**：內建 `default`、`catppuccin`、`tokyo-night`、`dracula`、`rose-pine`、`nord`、`gruvbox`、`solarized` 主題，原生支援繁體中文（`zh-tw`）等 7 種語言標籤並精準計算全形字元寬度。
-- **互動式 TUI 面板、環境診斷與跨裝置同步**：內建 `agy-hud config` 即時彩色預覽選單、`agy-hud doctor` 效能診斷，以及 `agy-hud export` / `import` 多台電腦設定同步。
+- **互動式 TUI 面板、環境診斷與跨裝置同步**：內建 `agy-hud config` 即時彩色預覽選單、`agy-hud doctor` 效能與版本診斷，以及 `agy-hud export` / `import` 多台電腦設定同步。
+- **可選多後端派單引擎 (`agy-worker`，預設關閉、按需開啟)**：全新安裝預設關閉（`enabled: false`、`showDevin: false`）以維持純淨狀態列；需要將大量後端 CRUD 或單元測試交由本機 Devin / Codex / Claude CLI 時，可隨時透過 `agy-worker session set auto` 或 `agy-worker config set enabled true` 啟用。
 
 ---
 
@@ -115,8 +117,17 @@ agy-hud set barStyle smooth
 # 切換為繁體中文介面標籤: en | zh | zh-tw | ja | ko | es | ru
 agy-hud set language zh-tw
 
-# 執行環境自我檢查與渲染速度測試
+# 切換 Orchestrator 顯示樣式: both | active | mini
+agy-hud set display.orchestratorStyle both
+
+# 執行環境自我檢查、渲染速度與 agy CLI 版本檢查
 agy-hud doctor
+
+# 清理超過 N 天的過期工作階段快取
+agy-hud clean --days 14
+
+# 背景預升級 agy CLI 後的原分屏無損重載（在 agy 內按 Ctrl+D 後執行）
+agy-r          # agy-reload 別名
 
 # 匯出 / 匯入個人設定與一鍵更新
 agy-hud export my-hud.json

@@ -37,7 +37,7 @@ Ctx █▏░░░░░░ 14.2% │ 5h ███████▌ 94.2% (↻2h1
 
 ### `full` (Full telemetry: Orchestrator dual-model split, token breakdown, turns, duration, cache hit%, live tool targets, `/swarm` & subagents)
 ```text
-[Orch · Carbon·high → ▸Neon·high] Ultra │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
+[Orch · Carbon·high → ▸Neon·high] Ultra v1.6.4 │ auto │ ~/Projects/AGY-Hud git:(main* ↑1 ~2) │ ● working
 Context █▍░░░░░░░░ 14.2% (149k/1M) │ 💬 8 (P:3·E:7 E:74%) │ ⏱ 18m │ cache 86%
 5h █████████▌ 96.4% left (↻ 2h 15m) │ 7d █████████▊ 99.1% left (↻ 6d 21h)
 ▸ FastEdit renderer.py +1 │ ✓ Read ×14 · ✓ FastSearch ×8 │ 🐝 Swarm ▸ 2 (api, ui) · 1 idle
@@ -125,8 +125,17 @@ agy-hud set barStyle smooth
 # Switch HUD label language: en | zh | zh-tw | ja | ko | es | ru
 agy-hud set language en
 
-# Run diagnostics & render latency benchmark
+# Switch Orchestrator badge style: both (default) | active | mini
+agy-hud set display.orchestratorStyle both
+
+# Run diagnostics, render latency benchmark & agy CLI version check
 agy-hud doctor
+
+# Clean stale transcript/session caches older than N days
+agy-hud clean --days 14
+
+# Zero-loss in-pane agy CLI reload after background upgrade (Ctrl+D inside agy, then run)
+agy-r          # alias for agy-reload
 
 # Export / Import personal config across computers & pull updates
 agy-hud export my-hud.json
@@ -135,16 +144,17 @@ agy-hud update
 ```
 
 ### 3. Configure Directly Inside `agy`
-Because AGY-Hud installs the unified `/agy-hud` & `/agy-worker` skills, you can tell `agy` directly:
+Because AGY-Hud installs the `/agy-hud` skill (plus the opt-in `/agy-worker` skill), you can tell `agy` directly:
 - *"Use `/agy-hud` to switch to the dracula theme with smooth progress bars"*
-- *"Switch AGY-Hud to the `full` preset"*
-- *"这个会话你全权做"* / *"/agy-worker off"* (switch current session to `🔒 Solo`)
+- *"Switch AGY-Hud to the `full` preset and show the `agy` CLI version"*
+- *"Run `agy-hud doctor` to inspect HUD & `agy` CLI update status"*
+- *(Optional, when you want worker delegation)* *"开启 worker"* / *"/agy-worker on"*
 
 ---
 
-## AGY-Worker Multi-Backend Delegation & Token Savings
+## Optional: AGY-Worker Multi-Backend Delegation (Opt-In, Disabled by Default)
 
-AGY-Hud bundles `agy-worker` (alias `devin-worker`), turning Antigravity into a hybrid **Architect + Free Worker** pipeline that keeps architecture, frontend UI/UX, and final diff review in your flagship model while offloading heavy multi-turn mechanical work to local **Devin (free `swe-2-1-max` / `xhigh`)**, **Codex**, or **Claude Code** CLIs.
+AGY-Hud also bundles an **optional** `agy-worker` CLI (alias `devin-worker`, **disabled by default** on fresh installs) for teams who want a hybrid **Architect + Free Worker** pipeline that keeps architecture, frontend UI/UX, and final diff review in your flagship model while offloading heavy multi-turn mechanical work to local **Devin (free `swe-2-1-max` / `xhigh`)**, **Codex**, or **Claude Code** CLIs.
 
 ### End-to-End Dispatch Workflow
 
@@ -206,11 +216,11 @@ Delegating mechanical execution does **not** sacrifice final code quality (typic
   3. **Zero-Cost Rollback**: Every dispatch records a non-intrusive `git stash create` snapshot, so `agy-worker undo` reverts all tracked and untracked changes in one command if you aren't satisfied.
 - **When to Switch to `🔒 Solo` (`agy-worker session set solo`)**: Say *"handle this session solo"* / `"/agy-worker off"` for high-stakes single-point modules (payment settlement, distributed locks/concurrency, security/auth core) or small bespoke repos where you want 100% single-author nuance throughout.
 
-### Auto-Activation (New & Existing Sessions)
+### Opt-In Activation (Disabled by Default)
 
-- **New Sessions**: **Zero prompt reminders needed.** Because `agy-hud` is enabled globally in `~/.gemini/config/config.json`, every new `agy` session automatically loads `rules/AGENTS.md` and the `/agy-worker` skill. It handles small edits, architecture, and all frontend UI directly, and automatically dispatches heavy backend CRUD, test suites, migrations, and bulk refactors to `agy-worker`.
-- **Existing / Already-Open Sessions**: CLI updates (`bin/agy-worker`, HUD rendering, watch UI, guardrails) take effect immediately on the next command. Updated `rules/AGENTS.md` instructions are reloaded automatically once you open a new session or resume via `agy -c` (restarting the CLI).
-- **When to Speak Up**: Only when you want to override the current session (`"全权做"` / `"/agy-worker off"` → `🔒 Solo`, `"重度省流"` → `🔥 W:heavy`, `"这个会话只用 codex"` → `📌 W:codex`), or nudge a borderline ~80–150-line backend task to use a worker.
+- **Fresh Installs & Default Behavior**: `agy-worker` ships **disabled by default** (`enabled: false`, `autoNudge: false`, `display.showDevin: false`, `display.showSavings: false`) so AGY-Hud remains a clean, zero-noise statusline HUD with zero surprise background delegation or extra badges.
+- **Enable for the Current Session Only**: Say *"开启 worker"* / *"/agy-worker on"* (or run `agy-worker session set auto` / `agy-worker session set heavy`). The preference is isolated by `conversation_id` and survives `/compact`. Say *"全权做"* / *"/agy-worker off"* anytime to switch back to `🔒 Solo`.
+- **Enable Globally Across All Sessions**: Run `agy-worker config set enabled true` (and optionally `agy-hud set display.showDevin true` to display live worker/savings badges in the HUD). You can disable it globally again anytime with `agy-worker config set enabled false`.
 
 ### Essential `agy-worker` Commands
 
