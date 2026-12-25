@@ -374,6 +374,50 @@ def display_width(text: str) -> int:
     return w
 
 
+def truncate_display_width(text: str, max_cols: int) -> str:
+    if max_cols <= 2 or display_width(text) <= max_cols:
+        return text
+    cols = 0
+    out: List[str] = []
+    for ch in text:
+        cw = 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+        if cols + cw > max_cols - 1:
+            return "".join(out).rstrip() + "…"
+        out.append(ch)
+        cols += cw
+    return "".join(out)
+
+
+def clean_subagent_label(sub: Dict[str, Any], max_cols: int = 24) -> str:
+    """Extract a guaranteed single-line, compact label from native/transcript subagent records.
+
+    Handles upstream agy v1.6.4 payloads where `subagents[].role` can contain the full
+    multi-line prompt text while `name` carries the short role title.
+    """
+    raw_role = str(sub.get("role") or "")
+    raw_name = str(sub.get("name") or "")
+
+    def _first_line(s: str) -> str:
+        s = s.replace("\\r", "\n").replace("\\n", "\n").replace("\\t", " ")
+        first = next((ln.strip() for ln in s.splitlines() if ln.strip()), "")
+        first = first.replace("`", "")
+        return re.sub(r"\s+", " ", first).strip()
+
+    c_role = _first_line(raw_role)
+    c_name = _first_line(raw_name)
+    role_is_prompt = ("\n" in raw_role) or ("\r" in raw_role) or ("\\n" in raw_role) or (len(raw_role.strip()) > 42)
+
+    if role_is_prompt:
+        if c_name and c_name.lower() not in ("self", "research", "subagent", "agent"):
+            chosen = c_name
+        else:
+            chosen = c_role or c_name or "agent"
+    else:
+        chosen = c_role or c_name or "agent"
+
+    return truncate_display_width(chosen, max_cols)
+
+
 def make_bar(
     pct: float,
     color: str,
@@ -949,8 +993,9 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     w_mode = session_wmode.get("mode", "auto")
     w_pin = session_wmode.get("model") or session_wmode.get("backend")
     if w_mode == "solo":
-        solo_lbl = "全权" if lang in ("zh", "zh-tw") else "Solo"
-        line1_parts.append(f"{warn}🔒 {solo_lbl}{rst}")
+        if disp.get("showDevin", False):
+            solo_lbl = "全权" if lang in ("zh", "zh-tw") else "Solo"
+            line1_parts.append(f"{warn}🔒 {solo_lbl}{rst}")
     elif w_mode == "heavy":
         heavy_lbl = "W:省流" if lang in ("zh", "zh-tw") else "W:heavy"
         line1_parts.append(f"{sec}🔥 {heavy_lbl}{rst}")
@@ -1140,7 +1185,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             badge = format_devin_compact_badge(devin_workers, pal)
             if badge:
                 compact_parts.append(badge)
-        return sep.join(compact_parts) + "\n"
+        return re.sub(r"[\r\n\t]+", " ", sep.join(compact_parts)) + "\n"
 
     # --- Expanded / Auto multi-line layout ---
     out_lines: List[str] = []
@@ -1249,6 +1294,7 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
             activity_parts.append(f"{sec}🐝 Swarm{rst} {w_part}{wait_part}")
 
         native_subs = data.get("subagents")
+        sub_max_cols = 26 if wide else 20
         if isinstance(native_subs, list):
             running_subs = [
                 s for s in native_subs if isinstance(s, dict) and str(s.get("status") or "").lower() == "running"
@@ -1257,20 +1303,20 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
                 s for s in native_subs if isinstance(s, dict) and str(s.get("status") or "").lower() != "running"
             ]
             if running_subs:
-                names = ", ".join(str(s.get("role") or s.get("name") or "agent").strip() for s in running_subs[:2])
+                names = ", ".join(clean_subagent_label(s, max_cols=sub_max_cols) for s in running_subs[:2])
                 more = f" +{len(running_subs) - 2}" if len(running_subs) > 2 else ""
                 done_tag = f" {dim}· ✓{len(done_subs)}{rst}" if done_subs else ""
                 activity_parts.append(f"{acc}🤖 ▸ {names}{more}{rst}{done_tag}")
             elif done_subs and (show_tools_cfg is True or is_working):
                 if len(done_subs) == 1:
-                    sub_lbl = str(done_subs[0].get("role") or done_subs[0].get("name") or "agent").strip()
+                    sub_lbl = clean_subagent_label(done_subs[0], max_cols=sub_max_cols)
                     activity_parts.append(f"{dim}🤖 ✓ {sub_lbl}{rst}")
                 else:
                     activity_parts.append(f"{dim}🤖 ✓{len(done_subs)}{rst}")
         else:
             subs = tx_info.get("subagents") or []
             if subs and (show_tools_cfg is True or is_working):
-                sub_names = [s["role"] for s in subs[-2:]]
+                sub_names = [clean_subagent_label(s, max_cols=sub_max_cols) for s in subs[-2:]]
                 activity_parts.append(f"{acc}🤖 {', '.join(sub_names)}{rst}")
 
     if activity_parts:
@@ -1281,4 +1327,4 @@ def render_hud(data: Dict[str, Any], cfg: Dict[str, Any]) -> str:
         if devin_line:
             out_lines.append(devin_line)
 
-    return "\n".join(out_lines) + "\n"
+    return "\n".join(re.sub(r"[\r\n\t]+", " ", ln) for ln in out_lines) + "\n"

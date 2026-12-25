@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.9.1 (2026-12-25)
+
+### Hotfix: Subagent Multi-Line Prompt Guard, Active Session Duration & Solo Badge Cleanup
+- **Subagent Prompt-Spill Fix & Global Single-Line Lock (`agy_hud/renderer.py`, `agy_hud/transcript.py`)**: Works around an upstream `agy v1.6.4` payload bug where `subagents[].role` can contain the full multi-line prompt text — `clean_subagent_label()` now prefers the short `name` title when `role` is multi-line or long, truncates cleanly to `20–26` display columns, and every logical HUD row enforces a global no-newline invariant.
+- **Active Sitting Duration for Resumed Conversations (`agy_hud/transcript.py`)**: Replaces raw calendar age since first message (which displayed `⏱ 30d1h` on resumed month-old chats) with active-bout tracking (`SESSION_IDLE_GAP_SEC = 2h`), resetting on multi-hour sleep breaks and freezing cleanly when tabs sit idle overnight.
+- **Hide Redundant `🔒 Solo` Badge When `agy-worker` Is Off (`agy_hud/renderer.py`)**: Only displays `🔒 Solo` / `🔒 全权` when `display.showDevin` is enabled, keeping default opt-in-off sessions clutter-free even if stale per-session `solo` files exist.
+
+---
+
 ## v1.9.0 (2026-12-25)
 
 ### Orchestrator Dual-Model Tracking, Split Telemetry, `/swarm`, Auto-Router Fix & Resilience

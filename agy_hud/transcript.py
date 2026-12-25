@@ -6,12 +6,15 @@ import datetime
 import hashlib
 import json
 import os
+import re
 from typing import Any, Dict, List, Tuple
 
 from .config import CACHE_DIR
 
 MAX_TAIL_BYTES = 1_500_000  # Cap scan at 1.5MB so cold parse always finishes in <4ms
-TRANSCRIPT_CACHE_VERSION = 3
+TRANSCRIPT_CACHE_VERSION = 4
+SESSION_IDLE_GAP_SEC = 7200.0  # Idle gap > 2h starts a new active session bout
+_CREATED_AT_RE = re.compile(r'"created_at"\s*:\s*"([^"]+)"')
 _SWARM_MEM_CACHE: Dict[str, Tuple[int, int, Any]] = {}
 
 
@@ -21,7 +24,8 @@ def _clean_arg_str(val: Any) -> str:
     s = str(val).strip()
     if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
         s = s[1:-1]
-    return s.replace('\\"', '"')
+    s = s.replace('\\"', '"').replace("\\r", " ").replace("\\n", " ").replace("\\t", " ")
+    return re.sub(r"[\r\n\t\s]+", " ", s).strip()
 
 
 def _extract_tool_target(tname: str, args: Dict[str, Any]) -> str:
@@ -87,15 +91,35 @@ def _extract_tool_target(tname: str, args: Dict[str, Any]) -> str:
     return ""
 
 
-def _compute_duration(start_iso: str | None) -> float | None:
-    if not start_iso:
+def _iso_to_epoch(iso_str: str | None) -> float | None:
+    if not iso_str:
         return None
     try:
-        dt = datetime.datetime.fromisoformat(start_iso.replace("Z", "+00:00"))
-        now = datetime.datetime.now(datetime.timezone.utc)
-        return max(0.0, (now - dt).total_seconds())
+        dt = datetime.datetime.fromisoformat(iso_str.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.timestamp()
     except Exception:
         return None
+
+
+def _compute_active_duration(
+    bout_start_ts: float | None,
+    last_step_ts: float | None,
+    now_ts: float | None = None,
+) -> float | None:
+    """Compute active sitting duration, freezing when idle > 2h instead of showing calendar age."""
+    if bout_start_ts is None:
+        return None
+    cur = datetime.datetime.now(datetime.timezone.utc).timestamp() if now_ts is None else float(now_ts)
+    if last_step_ts is not None and (cur - last_step_ts) > SESSION_IDLE_GAP_SEC:
+        return max(0.0, last_step_ts - bout_start_ts)
+    return max(0.0, cur - bout_start_ts)
+
+
+def _compute_duration(start_iso: str | None) -> float | None:
+    ts = _iso_to_epoch(start_iso)
+    return _compute_active_duration(ts, None)
 
 
 def resolve_transcript_path(data: Dict[str, Any], conversation_id: str = "") -> str | None:
@@ -175,7 +199,9 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
                     and cached.get("mtime_ns") == mtime_ns
                 ):
                     payload = cached["payload"]
-                    payload["duration_seconds"] = _compute_duration(payload.get("start_iso"))
+                    payload["duration_seconds"] = _compute_active_duration(
+                        payload.get("bout_start_ts"), payload.get("last_step_ts")
+                    )
                     payload["tool_counts"] = [tuple(x) for x in payload.get("tool_counts", [])]
                     payload["running_tools"] = [tuple(x) for x in payload.get("running_tools", [])]
                     return payload
@@ -218,7 +244,21 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
             "executor": {"steps": 0, "tokens": 0},
         }
 
+        bout_start_ts = _iso_to_epoch(start_iso)
+        last_step_ts = bout_start_ts
+
         for idx, line in enumerate(lines):
+            m_ts = _CREATED_AT_RE.search(line)
+            if m_ts:
+                ts_val = _iso_to_epoch(m_ts.group(1))
+                if ts_val is not None:
+                    if bout_start_ts is None or (
+                        last_step_ts is not None and (ts_val - last_step_ts) > SESSION_IDLE_GAP_SEC
+                    ):
+                        bout_start_ts = ts_val
+                    if last_step_ts is None or ts_val >= last_step_ts:
+                        last_step_ts = ts_val
+
             if '"USER_INPUT"' in line:
                 turn_count += 1
                 orch_phase = "planner"
@@ -308,7 +348,9 @@ def parse_transcript(transcript_path: str | None) -> Dict[str, Any]:
 
         payload = {
             "start_iso": start_iso,
-            "duration_seconds": _compute_duration(start_iso),
+            "bout_start_ts": bout_start_ts,
+            "last_step_ts": last_step_ts,
+            "duration_seconds": _compute_active_duration(bout_start_ts, last_step_ts),
             "turn_count": turn_count,
             "tool_counts": sorted_counts,
             "running_tools": running_tools,

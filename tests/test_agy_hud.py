@@ -44,7 +44,7 @@ class TestAGYHud(unittest.TestCase):
             os.environ["ANTIGRAVITY_CONVERSATION_ID"] = self._orig_conv_env
 
     def test_version(self) -> None:
-        self.assertEqual(__version__, "1.9.0")
+        self.assertEqual(__version__, "1.9.1")
 
     def test_gemini_vs_3p_quota_routing(self) -> None:
         cfg = copy.deepcopy(DEFAULT_CONFIG)
@@ -827,6 +827,72 @@ class TestAGYHud(unittest.TestCase):
             with mock.patch("agy_hud.updater.subprocess.run", side_effect=[clean_status, pull_ok]) as m_run2:
                 self.assertTrue(try_auto_update_repo(tmp))
                 self.assertEqual(m_run2.call_count, 2)
+
+    def test_v191_subagent_multiline_prompt_guard_and_resumed_duration(self) -> None:
+        import datetime
+        import agy_hud.renderer as renderer_mod
+
+        cfg = apply_preset(DEFAULT_CONFIG, "full")
+        cfg["display"]["checkUpdates"] = False
+
+        # 1. Upstream agy v1.6.4 subagent bug: multi-line prompt inside `role`, short title in `name`
+        state = copy.deepcopy(self.sample_state)
+        state["terminal_width"] = 120
+        state["subagents"] = [
+            {
+                "name": "AI v11 Wave1 Visual QA Reviewer",
+                "role": (
+                    "Inspect all 9 screenshots in `/tmp/qa-ai-v11/`\n"
+                    "Files:\n"
+                    "1. `/tmp/qa-ai-v11/01-landing-models-desktop.png`\n"
+                    "2. `/tmp/qa-ai-v11/02-landing-mobile.png`\n"
+                ),
+                "status": "running",
+            }
+        ]
+        rendered = strip_ansi(render_hud(state, cfg))
+        lines = rendered.splitlines()
+        self.assertLessEqual(len(lines), 4)
+        self.assertIn("🤖 ▸ AI v11 Wave1 Visual", rendered)
+        self.assertNotIn("Files:", rendered)
+        self.assertNotIn("01-landing-models-desktop.png", rendered)
+
+        # 2. Stale solo session file must NOT show 🔒 Solo when showDevin is False (default)
+        with tempfile.TemporaryDirectory() as tmp:
+            mdir = os.path.join(tmp, "agy-session-modes")
+            os.makedirs(mdir, exist_ok=True)
+            conv_id = "solo-stale-conv-1234"
+            with open(os.path.join(mdir, f"{conv_id}.json"), "w", encoding="utf-8") as fh:
+                json.dump({"mode": "solo"}, fh)
+            old_cache = renderer_mod.CACHE_DIR
+            renderer_mod.CACHE_DIR = tmp
+            try:
+                solo_state = copy.deepcopy(self.sample_state)
+                solo_state["conversation_id"] = conv_id
+                self.assertNotIn("🔒 Solo", strip_ansi(render_hud(solo_state, cfg)))
+                cfg_on = copy.deepcopy(cfg)
+                cfg_on["display"]["showDevin"] = True
+                self.assertIn("🔒 Solo", strip_ansi(render_hud(solo_state, cfg_on)))
+            finally:
+                renderer_mod.CACHE_DIR = old_cache
+
+        # 3. Resumed month-old transcript computes active-bout duration (~25m), NOT 30d
+        now_dt = datetime.datetime.now(datetime.timezone.utc)
+        t_start = (now_dt - datetime.timedelta(minutes=25)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t_last = (now_dt - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as tf:
+            tpath = tf.name
+            tf.write(json.dumps({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-11-25T06:16:03Z"}) + "\n")
+            tf.write(json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-11-25T06:20:00Z"}) + "\n")
+            tf.write(json.dumps({"step_index": 2, "type": "USER_INPUT", "created_at": t_start}) + "\n")
+            tf.write(json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "created_at": t_last}) + "\n")
+        try:
+            tx = parse_transcript(tpath)
+            self.assertIsNotNone(tx["duration_seconds"])
+            self.assertGreaterEqual(tx["duration_seconds"], 1400.0)
+            self.assertLessEqual(tx["duration_seconds"], 1600.0)
+        finally:
+            os.unlink(tpath)
 
 
 if __name__ == "__main__":
